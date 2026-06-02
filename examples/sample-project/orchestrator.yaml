@@ -1,0 +1,101 @@
+project:
+  name: sample-project
+
+# Sample config: update the local paths, repository names, and CODEX_HOME below
+# for the host machine before running this config.
+
+policy:
+  profile: standard
+
+issue_sources:
+  linear:
+    project_slug: sample-project
+    active_states: [Todo]
+    in_progress_state: In Progress
+    review_state: Human Review
+    done_state: Done
+    labels_required: [runner-smoke]
+  github:
+    repo: example-org/sample-project
+    labels_required: [runner-smoke]
+
+repo:
+  url: https://github.com/example-org/sample-project.git
+  default_branch: main
+  local_path: /path/to/sample-project
+  workspace_root: /tmp/agent-orchestrator/sample-project-workspaces
+
+agents:
+  default: codex
+  default_role: worker.default
+  command_templates:
+    codex: "CODEX_HOME=/path/to/codex-home codex exec --cd {workspace} 'Read and follow this task file exactly: {prompt_file}'"
+  max_parallel: 1
+  max_seconds: 900
+  max_output_bytes: 200000
+
+roles:
+  worker.default:
+    agent: codex
+    provider: openai
+    model: codex
+    command_template: "CODEX_HOME=/path/to/codex-home codex exec --cd {workspace} 'Read and follow this task file exactly: {prompt_file}'"
+    timeout_seconds: 900
+    max_turns: 30
+    aliases: [worker]
+  validator.scrutiny:
+    agent: noop-validator
+    provider: local
+    model: noop
+    timeout_seconds: 300
+    max_turns: 4
+    aliases: [validator]
+  repair.default:
+    agent: codex
+    provider: openai
+    model: codex
+    timeout_seconds: 900
+    max_turns: 30
+    aliases: [repair]
+
+validation:
+  commands:
+    - git diff --check
+    - ./scripts/validate.sh
+  validator_role: validator.scrutiny
+  strict: false
+
+behavior:
+  checks: []
+  artifact_paths: []
+  timeout_seconds: 120
+
+repair:
+  enabled: false
+  role: repair.default
+  max_attempts: 1
+
+github:
+  create_pr: false
+  merge: false
+
+merge_queue:
+  enabled: false
+  integration_branch: integration/sample-project
+  max_repair_attempts: 1
+
+notify:
+  telegram_on_platform_start: true
+  telegram_topic: "📣 Notify"
+
+security:
+  forbidden_paths:
+    - ~/.ssh
+    - ~/.config/gh
+  allowed_workspace_roots:
+    - /tmp/agent-orchestrator
+  never_read:
+    - .env
+    - "*.pem"
+    - "*broker*credential*"
+  require_label_unless_overridden: runner-smoke

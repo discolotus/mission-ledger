@@ -1,0 +1,17 @@
+{
+  "source_commit": "d2ca09e95d196208afd94860b8c2abe8cc70458c",
+  "source_branch": "origin/main detached worktree",
+  "mission_id": "textual-evidence-demo",
+  "screenshots": [
+    "01-overview.png",
+    "02-milestones.png",
+    "03-tasks.png",
+    "04-validation.png",
+    "05-runs.png",
+    "06-files-expanded.png",
+    "07-chat.png"
+  ],
+  "video": "textual-navigation-with-keypresses.mp4",
+  "gif_preview": "textual-navigation-with-keypresses.gif",
+  "notes": "Generated from the merged Textual Mission Control UI at PR #52 merge commit."
+}

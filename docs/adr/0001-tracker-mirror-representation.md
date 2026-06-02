@@ -1,0 +1,3 @@
+# Tracker Mirror Representation
+
+Agent Orchestrator keeps local mission artifacts as the canonical mission source and treats Linear/GitHub as tracker mirrors. Linear mirrors a mission as a Linear Project with execution project milestones, a dedicated `Assertions` project milestone, AO-typed feature-task/assertion/discovered-issue issues, and related-issue validation links; GitHub mirrors a mission as a mission issue, milestone sub-issues, feature-task sub-issues, and separate linked validation-assertion issues. Tracker comments feed a local tracker inbox, tracker statuses are execution signals rather than proof, and completion/deletion without local evidence is reverted because local proof gates own pass/fail state.

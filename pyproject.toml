@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-orchestrator"
+version = "0.1.0"
+description = "Local-first issue orchestration for coding agents with evidence capture and merge queues."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Agent Orchestrator contributors" }]
+dependencies = [
+    "PyYAML>=6.0",
+    "rich>=13.0",
+    "textual>=6.1.0",
+]
+
+[project.scripts]
+ao = "agent_orchestrator.cli:main"
+agent-orchestrator = "agent_orchestrator.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["agent_orchestrator*", "agent_orchestrator_tui*"]
+
+[tool.setuptools.package-data]
+agent_orchestrator = [
+    "pi_resources/prompts/*.md",
+    "pi_resources/skills/*/SKILL.md",
+]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "C4", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3",
+    "ruff>=0.15.13",
+]

@@ -1,0 +1,13 @@
+{
+  "description": "Evidence for fixed-position, independently scrollable Mission Control overview panes.",
+  "screenshots": [
+    "01-overview-fixed-panes.png",
+    "02-worker-pane-scrolled.png",
+    "03-feature-pane-scrolled.png"
+  ],
+  "svg_sources": [
+    "01-overview-fixed-panes.svg",
+    "02-worker-pane-scrolled.svg",
+    "03-feature-pane-scrolled.svg"
+  ]
+}

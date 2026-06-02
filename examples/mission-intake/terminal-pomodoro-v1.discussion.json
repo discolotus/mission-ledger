@@ -1,0 +1,40 @@
+{
+  "mission_id": "terminal-pomodoro-v1",
+  "goal": "Build a terminal-based Pomodoro timer MVP",
+  "context_summary": "First product mission to exercise conversation-first intake against a small real CLI app. The product should be simple enough for one serial mission but realistic enough to validate planning, implementation, validator review, and evidence artifacts.",
+  "constraints": [
+    "Target a small Python CLI project with no network services or external API dependencies.",
+    "Use deterministic local tests for timer state and formatting; avoid sleeping in tests.",
+    "Keep implementation serial and compact: one terminal command users can run locally.",
+    "Workers must produce structured handoff.json and validation evidence."
+  ],
+  "non_goals": [
+    "No GUI, tray app, mobile app, calendar integration, or desktop notifications in v1.",
+    "No real-time wall-clock sleeps in automated tests.",
+    "No user accounts, syncing, analytics, or persistence beyond optional local session summary."
+  ],
+  "acceptance_criteria_candidates": [
+    "CLI exposes a pomodoro command with configurable work minutes, break minutes, and cycle count.",
+    "Timer engine can run in a fast/test mode using an injectable clock or tick callback so tests do not sleep.",
+    "Terminal output clearly shows current phase, remaining time, cycle progress, and completion summary.",
+    "User can pause, resume, and quit via keyboard-friendly controls or documented commands.",
+    "Automated tests cover phase transitions, formatting, argument validation, and pause/resume/quit behavior.",
+    "README documents install/run/test commands and a short example session."
+  ],
+  "open_questions": [],
+  "assumptions": [
+    "Use Python because the existing standardized fixture is Python and the orchestrator tests are Python-centric.",
+    "Treat pause/resume/quit as command-loop behavior that can be tested without raw terminal control if needed.",
+    "A polished MVP can be delivered as one milestone with multiple feature tasks."
+  ],
+  "publication_intent": {
+    "tracker": "noop dry-run first",
+    "github": "mirror only after human approval"
+  },
+  "provenance": {
+    "source_type": "telegram_discussion",
+    "source_ref": "chat:example-thread",
+    "simulated_by": "local example",
+    "product_seed": "terminal pomodoro timer"
+  }
+}

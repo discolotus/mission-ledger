@@ -1,0 +1,18 @@
+{
+  "description": "Evidence captures for semantic color coding in the Textual Mission Control UI.",
+  "source": "Generated with MissionControlTextualApp.run_test from tests/test_mission_control.py seed_control_data.",
+  "screenshots": [
+    "01-overview.png",
+    "02-tasks.png",
+    "03-validation.png",
+    "04-files-expanded.png",
+    "05-chat.png"
+  ],
+  "svg_sources": [
+    "01-overview.svg",
+    "02-tasks.svg",
+    "03-validation.svg",
+    "04-files-expanded.svg",
+    "05-chat.svg"
+  ]
+}
