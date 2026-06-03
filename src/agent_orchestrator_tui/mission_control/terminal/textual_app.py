@@ -330,6 +330,7 @@ class MissionControlTextualApp(App[None]):
         refresh_seconds: float = 2.0,
         operator_reply: Callable[[str], str] | None = None,
         start_mission: Callable[[], str] | None = None,
+        initial_page: str = "overview",
     ) -> None:
         super().__init__(ansi_color=True)
         self.mission_root = mission_root
@@ -339,7 +340,7 @@ class MissionControlTextualApp(App[None]):
         self.refresh_seconds = refresh_seconds
         self.operator_reply = operator_reply
         self.start_mission = start_mission
-        self.page_index = 0
+        self.page_index = PAGES.index(initial_page) if initial_page in PAGES else 0
         self.selected_index = 0
         self.overview_pane_index = 0
         self.selected_feature_task_id: str | None = None
@@ -460,11 +461,8 @@ class MissionControlTextualApp(App[None]):
         message = event.value.strip()
         if message:
             append_chat_message(self.mission_root, self.mission_id, message)
-            if self.operator_reply is None:
-                self.chat_notice = "Saved message locally; no live reply backend is configured."
-            else:
-                self.chat_notice = "Sent; waiting for reply."
-                self._start_operator_reply(message)
+            self.chat_notice = "Sent; waiting for reply."
+            self._start_operator_reply(message)
             self._load_snapshot(force=True)
         else:
             self.chat_notice = "Empty message was not saved."
@@ -816,8 +814,6 @@ class MissionControlTextualApp(App[None]):
             )
 
     def _start_operator_reply(self, message: str) -> None:
-        if self.operator_reply is None:
-            return
         if self.operator_reply_pending:
             self.operator_reply_queue.append(message)
             self.chat_notice = "Sent; queued the next reply."
@@ -830,7 +826,7 @@ class MissionControlTextualApp(App[None]):
 
         def worker() -> None:
             try:
-                reply = self.operator_reply(message)
+                reply = self._reply_to_operator(message)
             except Exception as exc:  # pragma: no cover - defensive UI boundary.
                 self.call_from_thread(self._complete_operator_reply, "", str(exc))
             else:
@@ -842,6 +838,18 @@ class MissionControlTextualApp(App[None]):
             daemon=True,
         )
         thread.start()
+
+    def _reply_to_operator(self, message: str) -> str:
+        if self.operator_reply is not None:
+            return self.operator_reply(message)
+        snapshot = load_mission_control_snapshot(
+            mission_root=self.mission_root,
+            mission_id=self.mission_id,
+            runs_db=self.runs_db,
+            run_limit=self.run_limit,
+            include_logs=True,
+        )
+        return build_local_operator_reply(snapshot, message)
 
     def _complete_operator_reply(self, reply: str, error: str) -> None:
         self.operator_reply_pending = False
@@ -906,6 +914,7 @@ def run_mission_control_tui(
     refresh_seconds: float = 2.0,
     operator_reply: Callable[[str], str] | None = None,
     start_mission: Callable[[], str] | None = None,
+    initial_page: str = "overview",
 ) -> None:
     """Run the interactive Textual Mission Control interface."""
 
@@ -925,12 +934,129 @@ def run_mission_control_tui(
         "runs_db": runs_db,
         "run_limit": run_limit,
         "refresh_seconds": refresh_seconds,
+        "initial_page": initial_page,
     }
     if operator_reply is not None:
         app_kwargs["operator_reply"] = operator_reply
     if start_mission is not None:
         app_kwargs["start_mission"] = start_mission
     MissionControlTextualApp(**app_kwargs).run()
+
+
+def build_local_operator_reply(snapshot: MissionControlSnapshot, message: str) -> str:
+    """Return a read-only, mission-aware reply for TUI chat."""
+
+    lower_message = message.lower()
+    active_task = _active_feature_task(snapshot)
+    active_run = _active_worker_run(snapshot)
+    lines = [
+        f"I read the local mission state for `{snapshot.mission_id}`.",
+    ]
+    if _asks_about(
+        lower_message,
+        ("block", "stuck", "fail", "issue", "problem", "next", "status"),
+    ):
+        lines.extend(_local_blocker_lines(snapshot))
+    if _asks_about(lower_message, ("next", "action", "do", "proceed", "start")):
+        next_action = str(
+            snapshot.combined_mission.get("next_recommended_action")
+            or "Continue from the first non-passed feature or resolve blocking issues."
+        )
+        lines.append(f"Next operator action: {next_action}")
+    if _asks_about(lower_message, ("validation", "assert", "verdict", "proof")):
+        lines.extend(_local_validation_lines(snapshot))
+    if (
+        _asks_about(lower_message, ("run", "log", "worker", "latest", "evidence"))
+        or not lines[1:]
+    ):
+        lines.extend(_local_run_lines(snapshot, active_run))
+    if active_task is not None:
+        lines.append(
+            f"Active feature: {active_task.feature_task_id} "
+            f"[{active_task.status}] {active_task.title}."
+        )
+    lines.append(
+        "This is a read-only local summary; state changes still require explicit "
+        "commands or approvals."
+    )
+    return "\n".join(_dedupe_lines(lines))
+
+
+def _asks_about(message: str, words: tuple[str, ...]) -> bool:
+    return any(word in message for word in words)
+
+
+def _local_blocker_lines(snapshot: MissionControlSnapshot) -> list[str]:
+    if not snapshot.active_blockers:
+        return ["Current blocker: no active blocking discovered issues are recorded."]
+    lines = []
+    for issue in snapshot.active_blockers[:3]:
+        suffix = []
+        if issue.feature_task_id:
+            suffix.append(f"feature {issue.feature_task_id}")
+        if issue.run_id:
+            suffix.append(f"run {issue.run_id}")
+        context = f" ({', '.join(suffix)})" if suffix else ""
+        lines.append(
+            f"Current blocker: {issue.issue_id} [{issue.severity}/{issue.status}]{context}: "
+            f"{issue.title}. {issue.description}"
+        )
+        if issue.evidence_refs:
+            lines.append(f"Evidence: {', '.join(issue.evidence_refs[:3])}.")
+    if len(snapshot.active_blockers) > 3:
+        lines.append(f"{len(snapshot.active_blockers) - 3} more active blockers are recorded.")
+    return lines
+
+
+def _local_validation_lines(snapshot: MissionControlSnapshot) -> list[str]:
+    if not snapshot.validation_assertions:
+        return ["Validation: no validation assertions are recorded."]
+    counts: dict[str, int] = {}
+    for assertion in snapshot.validation_assertions:
+        counts[assertion.status] = counts.get(assertion.status, 0) + 1
+    summary = ", ".join(f"{status}={count}" for status, count in sorted(counts.items()))
+    lines = [f"Validation: {summary}."]
+    attention = [
+        assertion
+        for assertion in snapshot.validation_assertions
+        if assertion.required and assertion.status in {"fail", "unknown", "untested"}
+    ]
+    for assertion in attention[:3]:
+        lines.append(
+            f"Needs proof: {assertion.id} [{assertion.status}] {assertion.statement}"
+        )
+    return lines
+
+
+def _local_run_lines(
+    snapshot: MissionControlSnapshot,
+    active_run: dict[str, object] | None,
+) -> list[str]:
+    run = active_run or (snapshot.runs[0] if snapshot.runs else None)
+    if run is None:
+        return ["Latest run: no runs are recorded yet."]
+    run_id = str(run.get("run_id") or "-")
+    status = str(run.get("status") or "-")
+    feature_id = str(run.get("feature_task_id") or "-")
+    lines = [f"Latest run: {run_id} [{status}] feature={feature_id}."]
+    changed_files = run.get("changed_files")
+    if isinstance(changed_files, list) and changed_files:
+        lines.append(f"Changed files: {', '.join(str(path) for path in changed_files[:5])}.")
+    elif snapshot.run_logs and run_id in snapshot.run_logs:
+        available_logs = ", ".join(sorted(snapshot.run_logs[run_id])[:5])
+        if available_logs:
+            lines.append(f"Available logs: {available_logs}.")
+    return lines
+
+
+def _dedupe_lines(lines: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result = []
+    for line in lines:
+        if line and line not in seen:
+            result.append(line)
+            seen.add(line)
+    return result
 
 
 def _summary_text(snapshot: MissionControlSnapshot, width: int) -> str:

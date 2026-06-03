@@ -4,6 +4,7 @@ from agent_orchestrator.cli import main, parse_args
 from agent_orchestrator.core.operator_chat import (
     build_operator_chat_command,
     build_operator_prompt,
+    build_start_operator_prompt,
     bundled_pi_operator_skill_path,
     bundled_pi_prompt_templates_path,
 )
@@ -51,6 +52,21 @@ def test_operator_prompt_points_agent_at_orchestrator_contract():
     assert ".orchestrator/orchestrator.yaml" in prompt
     assert "/tmp/project" in prompt
     assert "project-v1" in prompt
+
+
+def test_start_operator_prompt_requires_requirements_pushback():
+    prompt = build_start_operator_prompt(
+        config_path=None,
+        repo_path=Path("/tmp/project"),
+        mission_root=Path("_missions"),
+        mission_id=None,
+    )
+
+    assert "Guided start contract" in prompt
+    assert "confirm the project folder and orchestrator config" in prompt
+    assert "Push back on vague goals" in prompt
+    assert "Require an explicit definition of done" in prompt
+    assert "Do not treat the first goal text as enough to run agents" in prompt
 
 
 def test_bundled_pi_operator_resources_exist():

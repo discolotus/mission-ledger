@@ -73,25 +73,49 @@ ao init --config .orchestrator/orchestrator.yaml
 ao validate-config --config .orchestrator/orchestrator.yaml
 ```
 
-Create and approve a mission:
+For real agent runs, edit `.orchestrator/orchestrator.yaml` once to set your
+worker command and validation commands. Then start guided intake:
 
 ```bash
-ao chat \
+ao start
+```
+
+That opens the Pi-backed operator chat. It confirms the project/config, pushes
+back on vague requirements, turns the discussion into acceptance criteria and
+evidence expectations, and then asks before writing or running mission artifacts.
+By default it treats the current directory as the project; pass `--repo <path>`
+to start intake for a different folder.
+
+You can seed the guided intake with a short goal:
+
+```bash
+ao start "Build the first useful slice of this project"
+```
+
+For scripts or a deliberate shortcut, use quick mode:
+
+```bash
+ao start --quick "Build the first useful slice of this project"
+ao start --quick "Build the first useful slice of this project" --no-run
+```
+
+If you want the granular review path, use the underlying commands directly:
+
+```bash
+ao plan-mission \
   --config .orchestrator/orchestrator.yaml \
-  --repo "$PWD" \
-  --provider openai \
-  --model openai/gpt-4o
+  --goal-file mission-intake/goal.md \
+  --mission-id <mission-id> \
+  --mission-root _missions \
+  --write
 
 ao approve-mission-plan \
   --mission-id <mission-id> \
   --mission-root _missions \
   --approved-by "$USER"
-```
 
-Run one feature slice and watch it in Mission Control:
-
-```bash
 ao run-mission \
+  --mission-id <mission-id> \
   --mission-root _missions \
   --max-feature-runs 1 \
   --tui

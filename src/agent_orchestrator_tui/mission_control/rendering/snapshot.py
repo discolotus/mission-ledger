@@ -449,6 +449,12 @@ def _fit_lines(lines: list[str], width: int, height: int) -> list[str]:
     return fitted
 
 
+def _fit_tail_lines(lines: list[str], width: int, height: int) -> list[str]:
+    fitted = [_fit(line, width) for line in lines[-height:]]
+    fitted.extend([" " * width] * (height - len(fitted)))
+    return fitted
+
+
 def _fit(line: str, width: int, *, fill: str = " ") -> str:
     if width <= 0:
         return ""
@@ -755,19 +761,49 @@ def _chat_lines(snapshot: MissionControlSnapshot, width: int, height: int) -> li
     active_run = _active_worker_run(snapshot)
     guidance_lines = _chat_guidance_lines(snapshot, active_task)
     if width < 84:
+        transcript_height = min(max(8, height // 2), max(6, height - 5))
+        transcript = _fit_tail_lines(
+            _wrap_panel_lines(_chat_transcript_lines(snapshot), width),
+            width,
+            transcript_height,
+        )
         lines = [
             "Operator Guidance Log",
             "─" * min(width, 12),
-            *_wrap_panel_lines(_chat_transcript_lines(snapshot), width),
-            "",
-            "Mission Context",
-            "─" * min(width, 15),
-            *_wrap_panel_lines(_chat_context_lines(snapshot, active_task, active_run), width),
-            "",
-            "Guidance Contract",
-            "─" * min(width, 17),
-            *_wrap_panel_lines(guidance_lines, width),
+            *transcript,
         ]
+        remaining = height - len(lines)
+        if remaining >= 4:
+            context_height = min(6, remaining - 3)
+            lines.extend(
+                [
+                    "",
+                    "Mission Context",
+                    "─" * min(width, 15),
+                    *_fit_lines(
+                        _wrap_panel_lines(
+                            _chat_context_lines(snapshot, active_task, active_run),
+                            width,
+                        ),
+                        width,
+                        context_height,
+                    ),
+                ]
+            )
+        remaining = height - len(lines)
+        if remaining >= 4:
+            lines.extend(
+                [
+                    "",
+                    "Guidance Contract",
+                    "─" * min(width, 17),
+                    *_fit_lines(
+                        _wrap_panel_lines(guidance_lines, width),
+                        width,
+                        remaining - 3,
+                    ),
+                ]
+            )
         return _fit_lines(lines, width, height)
 
     gap = 3
@@ -784,7 +820,7 @@ def _chat_lines(snapshot: MissionControlSnapshot, width: int, height: int) -> li
         right_width,
     )
     body_height = min(max(6, len(transcript_lines), len(context_lines)), max_body_height)
-    transcript = _fit_lines(
+    transcript = _fit_tail_lines(
         transcript_lines,
         left_width,
         body_height,
@@ -889,7 +925,7 @@ def _chat_guidance_lines(
     target = active_task.feature_task_id if active_task else snapshot.mission_id
     lines = [
         f"Target: {target} | c compose | Enter send | Esc discard",
-        "Mode: chat log with live replies when a reply backend is configured.",
+        "Mode: chat log with local mission-aware replies; configured backends override them.",
         "Layout: no subpanes or Tab targets here; compose opens one lightweight input.",
         "Message shapes: adjust task <id>: <desired behavior and proof>",
         "                add validation <id>: <contract and required evidence>",

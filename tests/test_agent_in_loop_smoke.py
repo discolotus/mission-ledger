@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,10 @@ def _command(script_name: str) -> str:
     return f"{sys.executable} {SCRIPT_DIR / script_name} {{prompt_file}}"
 
 
+def _pytest_validation_command() -> str:
+    return f"{shlex.quote(sys.executable)} -m pytest -q"
+
+
 def test_agent_loop_worker_fixes_standard_project_and_writes_handoff(tmp_path: Path) -> None:
     repo = _materialize_standard_repo(tmp_path)
 
@@ -58,7 +63,7 @@ def test_agent_loop_worker_fixes_standard_project_and_writes_handoff(tmp_path: P
             repo=repo,
             workspace_root=tmp_path / "workspaces",
             max_seconds=30,
-            validation_commands=("python3 -m pytest -q", "git diff --check"),
+            validation_commands=(_pytest_validation_command(), "git diff --check"),
             agent_command_template=_command("standard_worker.py"),
         )
     )
@@ -87,7 +92,7 @@ def test_agent_loop_strict_validator_can_pass_standard_project_result(tmp_path: 
             repo=repo,
             workspace_root=tmp_path / "workspaces",
             max_seconds=30,
-            validation_commands=("python3 -m pytest -q", "git diff --check"),
+            validation_commands=(_pytest_validation_command(), "git diff --check"),
             agent_command_template=_command("standard_worker.py"),
             validator_agent="scripted-validator",
             validator_command_template=_command("standard_validator.py"),

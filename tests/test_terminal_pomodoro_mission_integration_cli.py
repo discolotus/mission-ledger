@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).parent.parent
 DISCUSSION_FILE = PROJECT_ROOT / "examples/mission-intake/terminal-pomodoro-v1.discussion.json"
 EXPECTED_MILESTONES = {
@@ -254,7 +256,16 @@ def _write_config(config: Path, repo: Path, workspace_root: Path, worker: Path, 
     )
 
 
-def test_terminal_pomodoro_full_mission_runs_to_completion_and_self_heals(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "stability_iteration",
+    range(3),
+    ids=lambda index: f"fresh-mission-{index + 1}",
+)
+def test_terminal_pomodoro_full_mission_runs_to_completion_and_self_heals(
+    tmp_path: Path,
+    stability_iteration: int,
+) -> None:
+    assert stability_iteration in range(3)
     mission_root = tmp_path / "_missions"
     mission_id = "terminal-pomodoro-v1"
     mission_dir = mission_root / mission_id
