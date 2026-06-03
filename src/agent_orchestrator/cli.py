@@ -22,6 +22,7 @@ from agent_orchestrator.commands.mission import (
     plan_mission_command,
     publish_mission_trackers_command,
     run_mission_command,
+    start_mission_command,
 )
 from agent_orchestrator.core.config import (
     ConfigError,
@@ -40,6 +41,7 @@ from agent_orchestrator.core.operator_chat import (
     DEFAULT_OPERATOR_SOURCE,
     build_operator_chat_command,
     build_operator_prompt,
+    build_start_operator_prompt,
     default_tools_for_backend,
     run_operator_chat,
     shell_quote_command,
@@ -290,9 +292,112 @@ def _prompt_validation_commands(*, defaults: bool) -> list[str]:
         print("Please choose 1, 2, 3, 4, or 5.")
 
 
+def _guided_start_query(args: argparse.Namespace) -> str:
+    source_count = sum(
+        1
+        for present in (
+            bool(getattr(args, "goal", None)),
+            bool(args.goal_file),
+            bool(args.discussion_file),
+        )
+        if present
+    )
+    if source_count > 1:
+        raise ValueError(
+            "provide at most one start source: goal text, --goal-file, or --discussion-file"
+        )
+    lines = [
+        "Start guided mission intake.",
+        "First confirm the project folder and orchestrator config, then push back on requirements.",
+    ]
+    if args.mission_id:
+        lines.append(f"Requested mission id: {args.mission_id}")
+    if args.goal_file:
+        lines.extend(
+            [
+                f"Initial goal file: {args.goal_file}",
+                args.goal_file.read_text(encoding="utf-8"),
+            ]
+        )
+    elif args.discussion_file:
+        lines.extend(
+            [
+                f"Initial discussion packet: {args.discussion_file}",
+                args.discussion_file.read_text(encoding="utf-8"),
+            ]
+        )
+    elif args.goal:
+        lines.append(f"Initial goal: {' '.join(args.goal).strip()}")
+    else:
+        lines.append("No goal was provided yet; ask the human what project outcome they want.")
+    return "\n\n".join(lines)
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Local-first coding-agent orchestrator")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    start = sub.add_parser("start", help="guided entry path for a new mission")
+    start.add_argument("goal", nargs="*", help="short mission goal, e.g. 'Add CSV export'")
+    start.add_argument("--goal-file", type=Path)
+    start.add_argument("--discussion-file", type=Path)
+    start.add_argument("--mission-id", default=None)
+    start.add_argument("--mission-root", type=Path, default=Path("_missions"))
+    start.add_argument("--repo", type=Path, default=None)
+    start.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="orchestrator config path; defaults to auto-detection from cwd",
+    )
+    start.add_argument(
+        "--quick",
+        action="store_true",
+        default=False,
+        help="skip guided intake and immediately plan/approve/run from the supplied source",
+    )
+    start.add_argument("--backend", choices=["pi", "hermes"], default="pi")
+    start.add_argument("--model", default=None, help="guided chat backend model")
+    start.add_argument("--provider", default=None, help="guided chat backend provider")
+    start.add_argument("--profile", default=None, help="Hermes profile for guided chat")
+    start.add_argument(
+        "--toolsets",
+        default=None,
+        help="comma-separated guided chat tools/toolsets; defaults depend on --backend",
+    )
+    start.add_argument("--source", default=DEFAULT_OPERATOR_SOURCE)
+    start.add_argument("--executable", default=None, help="override guided chat executable path")
+    start.add_argument(
+        "--print-command",
+        action="store_true",
+        default=False,
+        help="print the guided chat command instead of launching it",
+    )
+    start.add_argument("--approved-by", default=None)
+    start.add_argument("--notes", default="")
+    start.add_argument("--force", action="store_true", default=False)
+    start.add_argument("--allow-empty-contract", action="store_true", default=False)
+    start.add_argument("--max-feature-runs", type=int, default=1)
+    start.add_argument("--runs-db", type=Path, default=None)
+    start.add_argument(
+        "--no-run",
+        dest="run",
+        action="store_false",
+        default=True,
+        help="with --quick, plan and approve without starting workers",
+    )
+    start.add_argument(
+        "--no-tui",
+        dest="tui",
+        action="store_false",
+        default=True,
+        help="with --quick, run without opening Mission Control",
+    )
+    start.add_argument(
+        "--operator-reply-command",
+        default=None,
+        help="with the TUI, command that receives each chat message on stdin and prints a reply",
+    )
 
     init = sub.add_parser("init", help="create a starter repository orchestrator config")
     init.add_argument("--config", type=Path, default=Path(".orchestrator/orchestrator.yaml"))
@@ -601,6 +706,54 @@ def main(argv: list[str] | None = None) -> int:
         except RuntimeError as exc:
             print(f"chat error: {exc}", file=sys.stderr)
             return 2
+    if args.command == "start":
+        if not args.quick:
+            if args.toolsets:
+                toolsets = tuple(part.strip() for part in args.toolsets.split(",") if part.strip())
+            else:
+                toolsets = default_tools_for_backend(args.backend)
+            if not toolsets:
+                print(
+                    "start error: --toolsets must include at least one tool/toolset",
+                    file=sys.stderr,
+                )
+                return 2
+            try:
+                query = _guided_start_query(args)
+            except (OSError, ValueError) as exc:
+                print(f"start error: {exc}", file=sys.stderr)
+                return 2
+            prompt = build_start_operator_prompt(
+                config_path=args.config,
+                repo_path=args.repo or Path.cwd(),
+                mission_root=args.mission_root,
+                mission_id=args.mission_id,
+            )
+            command = build_operator_chat_command(
+                backend=args.backend,
+                prompt=prompt,
+                model=args.model,
+                provider=args.provider,
+                profile=args.profile,
+                toolsets=toolsets,
+                source=args.source,
+                query=query,
+                executable=args.executable,
+            )
+            if args.print_command:
+                print(shell_quote_command(command))
+                return 0
+            try:
+                return run_operator_chat(command)
+            except RuntimeError as exc:
+                print(f"start error: {exc}", file=sys.stderr)
+                return 2
+        return start_mission_command(
+            args,
+            runner=run_mission,
+            stdout=sys.stdout,
+            stderr=sys.stderr,
+        )
     if args.command == "plan-mission":
         return plan_mission_command(
             args,
@@ -739,6 +892,7 @@ def main(argv: list[str] | None = None) -> int:
                     "runs_db": runs_db,
                     "run_limit": args.run_limit,
                     "refresh_seconds": args.refresh_seconds,
+                    "initial_page": args.page,
                 }
                 operator_reply = build_operator_reply_callable(args.operator_reply_command)
                 if operator_reply is not None:

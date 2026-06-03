@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import queue
 import re
 import threading
@@ -205,6 +206,106 @@ def publish_mission_trackers_command(args: Any, *, stdout: TextIO, stderr: TextI
     return 0
 
 
+def start_mission_command(
+    args: Any,
+    *,
+    runner: RunMissionCallable,
+    stdout: TextIO,
+    stderr: TextIO,
+) -> int:
+    """Plan, approve, and optionally run a new mission from one short command."""
+
+    try:
+        goal, mission_id, source_ref, discussion = _resolve_start_source(args)
+        config_path = _resolve_optional_config_arg(args.config)
+        loaded_for_run = None
+        if args.run:
+            config_path = _resolve_config_arg(args.config)
+            loaded_for_run = load_orchestrator_config(config_path)
+        loaded_for_plan = loaded_for_run
+        if loaded_for_plan is None and config_path is not None:
+            loaded_for_plan = load_orchestrator_config(config_path)
+        prompt_provenance = (
+            load_prompt_provenance(loaded_for_plan.prompt_bundle)
+            if loaded_for_plan
+            else None
+        )
+        planned = build_deterministic_plan(
+            goal,
+            mission_id=mission_id,
+            source=source_ref,
+            discussion=discussion,
+            prompt_provenance=prompt_provenance,
+        )
+        mission_dir = write_mission_artifacts(
+            args.mission_root,
+            planned,
+            force=args.force,
+        )
+        approved_by = args.approved_by or os.environ.get("USER") or "operator"
+        approval = approve_mission_plan(
+            args.mission_root,
+            mission_id,
+            approved_by=approved_by,
+            notes=args.notes,
+            allow_empty_contract=args.allow_empty_contract,
+        )
+        run_summary = None
+        if args.run:
+            if loaded_for_run is None:
+                raise ValueError("start run requires an orchestrator config")
+            loaded = loaded_for_run
+            runs_db = args.runs_db or (_default_mission_runs_db(loaded) if args.tui else None)
+            run_recorder = _run_store_recorder(runs_db) if runs_db is not None else None
+            if args.tui:
+                run_summary = _run_mission_with_tui(
+                    mission_root=args.mission_root,
+                    mission_id=mission_id,
+                    config=loaded,
+                    max_feature_runs=args.max_feature_runs,
+                    dry_run=False,
+                    runs_db=runs_db,
+                    run_recorder=run_recorder,
+                    runner=runner,
+                    operator_reply=build_operator_reply_callable(args.operator_reply_command),
+                )
+            else:
+                run_summary = runner(
+                    mission_root=args.mission_root,
+                    mission_id=mission_id,
+                    config=loaded,
+                    max_feature_runs=args.max_feature_runs,
+                    dry_run=False,
+                    run_recorder=run_recorder,
+                )
+        payload: dict[str, object] = {
+            "mission_id": mission_id,
+            "status": "started" if run_summary is not None else "approved",
+            "path": str(mission_dir),
+            "approval": approval.to_json(),
+        }
+        if run_summary is not None:
+            payload["run"] = run_summary.to_json()
+        else:
+            payload["next"] = (
+                "ao run-mission "
+                f"--mission-id {mission_id} "
+                f"--mission-root {args.mission_root} "
+                "--tui"
+            )
+        print(json.dumps(payload, indent=2), file=stdout)
+        return 0
+    except (
+        OSError,
+        MissionArtifactError,
+        MissionStateError,
+        ValueError,
+        ConfigError,
+    ) as exc:
+        print(f"start error: {exc}", file=stderr)
+        return 2
+
+
 def run_mission_command(
     args: Any,
     *,
@@ -376,6 +477,57 @@ def format_mission_list(missions: list[dict[str, object]]) -> str:
     return "\n".join(lines)
 
 
+def _resolve_start_source(
+    args: Any,
+) -> tuple[str, str, str, MissionDiscussionPacket | None]:
+    source_count = sum(
+        1
+        for present in (
+            bool(getattr(args, "goal", None)),
+            bool(args.goal_file),
+            bool(args.discussion_file),
+        )
+        if present
+    )
+    if source_count != 1:
+        raise ValueError(
+            "provide exactly one mission source: goal text, --goal-file, or --discussion-file"
+        )
+    if args.goal_file:
+        goal = args.goal_file.read_text(encoding="utf-8")
+        mission_id = _resolve_plan_mission_id(args.mission_id, goal, source_path=args.goal_file)
+        return goal, mission_id, str(args.goal_file), None
+    if args.discussion_file:
+        discussion = MissionDiscussionPacket.from_json(
+            json.loads(args.discussion_file.read_text(encoding="utf-8"))
+        )
+        mission_id = _resolve_plan_mission_id(
+            args.mission_id,
+            build_goal_from_discussion(discussion),
+            discussion_id=discussion.mission_id,
+        )
+        if discussion.mission_id != mission_id:
+            raise ValueError("discussion_file mission_id must match --mission-id")
+        return (
+            build_goal_from_discussion(discussion),
+            mission_id,
+            f"discussion:{args.discussion_file}",
+            discussion,
+        )
+    goal_text = " ".join(args.goal).strip()
+    if not goal_text:
+        raise ValueError("goal text cannot be empty")
+    goal = _goal_markdown_from_text(goal_text)
+    mission_id = _resolve_plan_mission_id(args.mission_id, goal)
+    return goal, mission_id, "start:cli-goal", None
+
+
+def _goal_markdown_from_text(goal_text: str) -> str:
+    if "\n" in goal_text or goal_text.lstrip().startswith("#"):
+        return goal_text
+    return f"# {goal_text}\n\n- [ ] {goal_text}\n"
+
+
 def _resolve_plan_mission_id(
     mission_id: str | None,
     goal: str,
@@ -394,7 +546,9 @@ def _resolve_plan_mission_id(
         return discussion_id
     default = _default_mission_id_from_text(goal, source_path=source_path, source_hint=source_hint)
     if not default:
-        raise ValueError("--mission-id is required because no default mission name could be inferred")
+        raise ValueError(
+            "--mission-id is required because no default mission name could be inferred"
+        )
     return default
 
 

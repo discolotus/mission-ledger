@@ -398,7 +398,7 @@ def test_mission_control_snapshot_pages_render_operator_views(tmp_path: Path) ->
     assert "split task F001" in chat
     assert "Acknowledged" in chat
     assert "Latest orchestrator" in chat
-    assert "live replies when a reply backend is configured" in chat
+    assert "local mission-aware replies" in chat
     assert "one lightweight input" in chat
     assert "c compose" in chat
 
@@ -668,6 +668,8 @@ def test_mission_control_cli_live_passes_run_limit(tmp_path: Path) -> None:
                     str(runs_db),
                     "--run-limit",
                     "7",
+                    "--page",
+                    "chat",
                     "--operator-reply-command",
                     "python reply.py",
                 ]
@@ -677,6 +679,7 @@ def test_mission_control_cli_live_passes_run_limit(tmp_path: Path) -> None:
 
     runner.assert_called_once()
     assert runner.call_args.kwargs["run_limit"] == 7
+    assert runner.call_args.kwargs["initial_page"] == "chat"
     assert "operator_reply" in runner.call_args.kwargs
 
 
@@ -734,6 +737,7 @@ def test_mission_control_runner_uses_textual_app(tmp_path: Path) -> None:
         runs_db=runs_db,
         run_limit=7,
         refresh_seconds=0.5,
+        initial_page="overview",
     )
     app.return_value.run.assert_called_once_with()
 
@@ -794,18 +798,68 @@ def test_mission_control_textual_app_handles_navigation_and_expansion(tmp_path: 
             chat_input = app.query_one("#chat-input")
             assert chat_input.has_class("composing")
             assert chat_input.has_focus
-            await pilot.press("h", "e", "l", "l", "o", "enter")
+            await pilot.press("b", "l", "o", "c", "k", "e", "r", "enter")
+            await pilot.pause(0.3)
             notice = app.query_one("#notice", Static).render()
             notice_text = getattr(notice, "plain", str(notice))
-            assert "Saved message locally" in notice_text
-            assert "no live reply backend is configured" in notice_text
+            assert "Reply received" in notice_text
             assert not chat_input.has_class("composing")
 
     asyncio.run(exercise_app())
     chat_log = mission_root / "mission-control-demo" / "operator-chat.jsonl"
-    assert "hello" in chat_log.read_text(encoding="utf-8")
+    chat_text = chat_log.read_text(encoding="utf-8")
+    assert "blocker" in chat_text
+    assert "Behavior screenshot missing" in chat_text
 
 
+def test_mission_control_textual_app_accepts_initial_page(tmp_path: Path) -> None:
+    from agent_orchestrator_tui.mission_control.terminal.textual_app import (
+        MissionControlTextualApp,
+    )
+
+    mission_root, runs_db = seed_control_data(tmp_path)
+    app = MissionControlTextualApp(
+        mission_root=mission_root,
+        mission_id="mission-control-demo",
+        runs_db=runs_db,
+        refresh_seconds=60,
+        initial_page="chat",
+    )
+
+    async def exercise_app() -> None:
+        async with app.run_test(size=(100, 36)):
+            assert app.page_index == 6
+
+    asyncio.run(exercise_app())
+
+
+def test_mission_control_textual_chat_shows_latest_local_reply(tmp_path: Path) -> None:
+    from textual.widgets import Static
+
+    from agent_orchestrator_tui.mission_control.terminal.textual_app import (
+        MissionControlTextualApp,
+    )
+
+    mission_root, runs_db = seed_control_data(tmp_path)
+    app = MissionControlTextualApp(
+        mission_root=mission_root,
+        mission_id="mission-control-demo",
+        runs_db=runs_db,
+        refresh_seconds=60,
+        initial_page="chat",
+    )
+
+    async def exercise_app() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("c")
+            await pilot.press("b", "l", "o", "c", "k", "e", "r", "enter")
+            await pilot.pause(0.3)
+            content = app.query_one("#content", Static).render()
+            content_text = getattr(content, "plain", str(content))
+            assert "Current blocker:" in content_text
+            assert "Behavior screenshot missing" in content_text
+
+    asyncio.run(exercise_app())
 
 def test_mission_control_textual_app_records_live_reply_when_configured(
     tmp_path: Path,

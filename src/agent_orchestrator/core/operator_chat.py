@@ -80,6 +80,8 @@ def build_operator_prompt(
             "- If important questions remain unanswered, keep them in open_questions "
             "and tell the human the generated plan will be marked needs_clarification.",
             "- Use agent-orchestrator validate-config before trusting a config.",
+            "- Use agent-orchestrator start for guided intake. Use start --quick only "
+            "after the human has explicitly approved a specific mission shape.",
             "- Use agent-orchestrator plan-mission with --discussion-file to create "
             "reviewable mission artifacts from chat intake.",
             "- Do not run workers until the user explicitly approves the mission plan.",
@@ -93,6 +95,9 @@ def build_operator_prompt(
             "updates, or merging unless explicitly approved.",
             "",
             "Useful commands:",
+            "- agent-orchestrator start",
+            "- agent-orchestrator start \"<goal>\" --mission-id <id>",
+            "- agent-orchestrator start --quick \"<goal>\" --mission-id <id> --no-run",
             "- agent-orchestrator validate-config --config <config>",
             "- agent-orchestrator plan-mission --config <config> --discussion-file <discussion.json> "
             "--mission-id <id> --mission-root <root> --write",
@@ -103,6 +108,44 @@ def build_operator_prompt(
             "- agent-orchestrator run-mission --mission-id <id> --mission-root <root> "
             "--tui",
             "- agent-orchestrator mission-summary --mission-id <id> --mission-root <root>",
+        ]
+    )
+
+
+def build_start_operator_prompt(
+    *,
+    config_path: Path | None,
+    repo_path: Path | None,
+    mission_root: Path,
+    mission_id: str | None = None,
+) -> str:
+    """Render the stricter guided-start prompt for new mission intake."""
+
+    base = build_operator_prompt(
+        config_path=config_path,
+        repo_path=repo_path,
+        mission_root=mission_root,
+        mission_id=mission_id,
+    )
+    return "\n".join(
+        [
+            base,
+            "",
+            "Guided start contract:",
+            "- Treat this as an intake interview, not a one-shot planning command.",
+            "- First confirm the project folder and orchestrator config. If either is "
+            "wrong or missing, help the human choose or initialize the right project.",
+            "- Push back on vague goals. Ask concrete follow-up questions about the "
+            "user experience, scope boundaries, data/storage, platform/runtime, "
+            "failure modes, and what polished means for this project.",
+            "- Require an explicit definition of done before creating mission artifacts: "
+            "acceptance criteria, validation commands, behavior evidence, and non-goals.",
+            "- Prefer 3-6 sharp questions over a long form. If the user gives a thin "
+            "answer, name the risk and ask for the missing decision.",
+            "- Do not treat the first goal text as enough to run agents. Create or update "
+            "a discussion packet only after the requirements are specific enough to test.",
+            "- When the packet is ready, show a short summary and ask for explicit "
+            "approval before running plan-mission, approve-mission-plan, or run-mission.",
         ]
     )
 
