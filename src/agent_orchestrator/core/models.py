@@ -16,6 +16,7 @@ from agent_orchestrator.core.run.models import (
     RunConfig,
     RunResult,
     RunRole,
+    RunStarted,
     RunStatus,
     WorkerAttempt,
 )
@@ -807,16 +808,22 @@ class DiscoveredIssue:
 
     @classmethod
     def from_json(cls, data: dict[str, object]) -> "DiscoveredIssue":
+        source_type = _enum_value(data, "source_type", SOURCE_TYPES, "operator")
+        source_ref = str(data.get("source_ref", ""))
+        status = _enum_value(data, "status", DISCOVERED_ISSUE_STATUSES, "new")
+        blocking = _bool_value(data, "blocking", True)
+        if source_type == "handoff" and source_ref.startswith("risks") and status != "blocked":
+            blocking = False
         return cls(
             issue_id=_required_str(data, "issue_id"),
             mission_id=_required_str(data, "mission_id"),
             title=_required_str(data, "title"),
             description=str(data.get("description", "")),
-            source_type=_enum_value(data, "source_type", SOURCE_TYPES, "operator"),  # type: ignore[arg-type]
-            status=_enum_value(data, "status", DISCOVERED_ISSUE_STATUSES, "new"),  # type: ignore[arg-type]
+            source_type=source_type,  # type: ignore[arg-type]
+            status=status,  # type: ignore[arg-type]
             category=_enum_value(data, "category", ISSUE_CATEGORIES, "unknown"),  # type: ignore[arg-type]
             severity=_enum_value(data, "severity", ISSUE_SEVERITIES, "medium"),  # type: ignore[arg-type]
-            blocking=_bool_value(data, "blocking", True),
+            blocking=blocking,
             milestone_id=_optional_str(data, "milestone_id"),
             feature_task_id=_optional_str(data, "feature_task_id"),
             run_id=_optional_str(data, "run_id"),
@@ -825,7 +832,7 @@ class DiscoveredIssue:
                 if data.get("run_role") is not None
                 else None
             ),  # type: ignore[arg-type]
-            source_ref=str(data.get("source_ref", "")),
+            source_ref=source_ref,
             assertion_ids=tuple(str(v) for v in data.get("assertion_ids", ())),
             affected_files=tuple(str(v) for v in data.get("affected_files", ())),
             evidence_refs=tuple(str(v) for v in data.get("evidence_refs", ())),

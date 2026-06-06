@@ -30,6 +30,9 @@ def test_render_includes_goal_scope_non_goals_and_assertions():
     assert "## Scope" in rendered
     assert "## Non-goals" in rendered
     assert "## Validation Assertions" in rendered
+    assert "## Implementation Guidance" in rendered
+    assert "## Required Evidence" in rendered
+    assert "## Completion Checklist" in rendered
 
 
 def test_render_includes_handoff_section():
@@ -72,3 +75,5 @@ def test_assertion_ids_in_rendered_output():
     task = planned.feature_tasks[0]
     rendered = render_feature_task_markdown(task, planned.assertions)
     assert "`A001`" in rendered
+    assert "Linked assertions are addressed: `A001`" in rendered
+    assert "Evidence expected:" in rendered

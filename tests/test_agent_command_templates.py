@@ -12,6 +12,8 @@ from agent_orchestrator.agents.adapters import (
     supported_agent_ids,
 )
 
+pytestmark = pytest.mark.host_cli
+
 
 def test_command_template_supports_leading_env_assignments(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"

@@ -6,6 +6,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from rich.text import Text
@@ -20,7 +21,11 @@ from agent_orchestrator_tui.mission_control.data.chat.store import append_chat_m
 from agent_orchestrator_tui.mission_control.data.snapshot_loader import (
     load_mission_control_snapshot,
 )
-from agent_orchestrator_tui.mission_control.domain.models import PAGES, MissionControlSnapshot
+from agent_orchestrator_tui.mission_control.domain.models import (
+    PAGES,
+    ChatMessage,
+    MissionControlSnapshot,
+)
 from agent_orchestrator_tui.mission_control.rendering.snapshot import (
     _active_feature_lines,
     _active_feature_task,
@@ -310,6 +315,8 @@ class MissionControlTextualApp(App[None]):
         Binding("up,k", "scroll_content_up", "Scroll up"),
         Binding("pagedown", "page_content_down", "Page down"),
         Binding("pageup", "page_content_up", "Page up"),
+        Binding("end", "scroll_content_end", "Scroll end"),
+        Binding("home", "scroll_content_home", "Scroll home"),
         Binding("tab", "next_overview_pane", "Next pane", show=False),
         Binding("shift+tab", "previous_overview_pane", "Previous pane", show=False),
         Binding("n", "next_record", "Next record"),
@@ -343,12 +350,15 @@ class MissionControlTextualApp(App[None]):
         self.selected_index = 0
         self.overview_pane_index = 0
         self.selected_feature_task_id: str | None = None
+        self.feature_selection_manual = False
         self.expanded_record_ids: set[str] = set()
         self.chat_notice = ""
         self.status_notice = ""
         self.start_in_progress = False
         self.operator_reply_pending = False
         self.operator_reply_queue: list[str] = []
+        self.operator_reply_streaming_content = ""
+        self.chat_scroll_to_bottom = False
         self.last_snapshot: MissionControlSnapshot | None = None
         self.last_loaded = 0.0
 
@@ -460,6 +470,7 @@ class MissionControlTextualApp(App[None]):
         message = event.value.strip()
         if message:
             append_chat_message(self.mission_root, self.mission_id, message)
+            self._request_chat_scroll_to_bottom()
             if self.operator_reply is None:
                 self.chat_notice = "Saved message locally; no live reply backend is configured."
             else:
@@ -488,18 +499,24 @@ class MissionControlTextualApp(App[None]):
         self.page_index = PAGES.index(page)  # type: ignore[arg-type]
         self.selected_index = 0
         self._scroll_to_top()
+        if page == "chat":
+            self._request_chat_scroll_to_bottom()
         self._update_view()
 
     def action_next_page(self) -> None:
         self.page_index = (self.page_index + 1) % len(PAGES)
         self.selected_index = 0
         self._scroll_to_top()
+        if PAGES[self.page_index] == "chat":
+            self._request_chat_scroll_to_bottom()
         self._update_view()
 
     def action_previous_page(self) -> None:
         self.page_index = (self.page_index - 1) % len(PAGES)
         self.selected_index = 0
         self._scroll_to_top()
+        if PAGES[self.page_index] == "chat":
+            self._request_chat_scroll_to_bottom()
         self._update_view()
 
     def action_scroll_content_down(self) -> None:
@@ -513,6 +530,12 @@ class MissionControlTextualApp(App[None]):
 
     def action_page_content_up(self) -> None:
         self._scroll_by(-max(1, self.size.height - 8))
+
+    def action_scroll_content_end(self) -> None:
+        self._active_scroll().scroll_end(animate=False)
+
+    def action_scroll_content_home(self) -> None:
+        self._active_scroll().scroll_home(animate=False)
 
     def action_next_overview_pane(self) -> None:
         if PAGES[self.page_index] != "overview":
@@ -656,8 +679,13 @@ class MissionControlTextualApp(App[None]):
             render_height = (
                 max(8, self.size.height - 11) if page == "chat" else content_height
             )
+            render_snapshot = (
+                self._snapshot_with_streaming_reply(snapshot)
+                if page == "chat"
+                else snapshot
+            )
             _header, content, _footer = _render_sections(
-                snapshot,
+                render_snapshot,
                 page=page,
                 width=content_width,
                 content_height=render_height,
@@ -669,6 +697,38 @@ class MissionControlTextualApp(App[None]):
         for tab_page in PAGES:
             tab = self.query_one(f"#tab-{tab_page}", Static)
             tab.set_class(tab_page == page, "active")
+        if page == "chat" and self.chat_scroll_to_bottom:
+            self.chat_scroll_to_bottom = False
+            self.call_after_refresh(self._scroll_chat_to_bottom)
+
+    def _snapshot_with_streaming_reply(
+        self,
+        snapshot: MissionControlSnapshot,
+    ) -> MissionControlSnapshot:
+        content = self.operator_reply_streaming_content.rstrip()
+        if not content:
+            return snapshot
+        return replace(
+            snapshot,
+            chat_messages=(
+                *snapshot.chat_messages,
+                ChatMessage(
+                    role="orchestrator",
+                    content=f"{content}\n▌",
+                    timestamp="streaming",
+                    kind="reply",
+                ),
+            ),
+        )
+
+    def _request_chat_scroll_to_bottom(self) -> None:
+        self.chat_scroll_to_bottom = True
+
+    def _scroll_chat_to_bottom(self) -> None:
+        try:
+            self.query_one("#content-scroll", VerticalScroll).scroll_end(animate=False)
+        except NoMatches:  # Timer tick can race with app shutdown in tests/terminals.
+            return
 
     def _current_records(self):
         if self.last_snapshot is None:
@@ -689,10 +749,15 @@ class MissionControlTextualApp(App[None]):
     def _clamp_selected_feature_task(self) -> None:
         if self.last_snapshot is None:
             self.selected_feature_task_id = None
+            self.feature_selection_manual = False
             return
         task_ids = {task.feature_task_id for task in self.last_snapshot.feature_tasks}
+        active_task = _active_feature_task(self.last_snapshot)
         if self.selected_feature_task_id not in task_ids:
-            active_task = _active_feature_task(self.last_snapshot)
+            self.selected_feature_task_id = active_task.feature_task_id if active_task else None
+            self.feature_selection_manual = False
+            return
+        if not self.feature_selection_manual:
             self.selected_feature_task_id = active_task.feature_task_id if active_task else None
 
     def _selected_feature_task(self, snapshot: MissionControlSnapshot):
@@ -712,6 +777,7 @@ class MissionControlTextualApp(App[None]):
             current_index = 0
         next_index = max(0, min(len(task_ids) - 1, current_index + direction))
         self.selected_feature_task_id = task_ids[next_index]
+        self.feature_selection_manual = True
         self._update_view()
 
     def _select_overview_feature_from_click(self, event: events.Click) -> None:
@@ -729,6 +795,7 @@ class MissionControlTextualApp(App[None]):
             self.selected_feature_task_id = self.last_snapshot.feature_tasks[
                 feature_index
             ].feature_task_id
+            self.feature_selection_manual = True
 
     def _scroll_by(self, amount: int) -> None:
         self._active_scroll().scroll_relative(
@@ -783,10 +850,14 @@ class MissionControlTextualApp(App[None]):
         return None
 
     def _update_overview_panes(self, snapshot: MissionControlSnapshot, width: int) -> None:
+        actual_active_task = _active_feature_task(snapshot)
         active_task = self._selected_feature_task(snapshot)
         active_run = _active_worker_run(snapshot)
         pane_width = max(28, (width - 8) // 2)
-        worker_title = _worker_panel_title(active_run)
+        worker_title = _worker_panel_title(snapshot, active_run)
+        feature_title = "Active Feature"
+        if active_task is not None and actual_active_task is not None and active_task != actual_active_task:
+            feature_title = "Selected Feature"
         pane_content = {
             "#overview-worker": (
                 "#overview-worker-header",
@@ -795,7 +866,7 @@ class MissionControlTextualApp(App[None]):
             ),
             "#overview-feature": (
                 "#overview-feature-header",
-                f"Active Feature: {active_task.feature_task_id if active_task else '-'}",
+                f"{feature_title}: {active_task.feature_task_id if active_task else '-'}",
                 _active_feature_lines(snapshot, active_task, snapshot.combined_mission),
             ),
             "#overview-features": (
@@ -826,11 +897,17 @@ class MissionControlTextualApp(App[None]):
 
     def _launch_operator_reply(self, message: str) -> None:
         self.operator_reply_pending = True
+        self.operator_reply_streaming_content = ""
         self.chat_notice = "Sent; waiting for reply."
+        self._request_chat_scroll_to_bottom()
 
         def worker() -> None:
             try:
-                reply = self.operator_reply(message)
+                stream_reply = getattr(self.operator_reply, "stream", None)
+                if callable(stream_reply):
+                    reply = stream_reply(message, self._queue_operator_reply_delta)
+                else:
+                    reply = self.operator_reply(message)
             except Exception as exc:  # pragma: no cover - defensive UI boundary.
                 self.call_from_thread(self._complete_operator_reply, "", str(exc))
             else:
@@ -843,19 +920,31 @@ class MissionControlTextualApp(App[None]):
         )
         thread.start()
 
+    def _queue_operator_reply_delta(self, delta: str) -> None:
+        self.call_from_thread(self._append_operator_reply_delta, delta)
+
+    def _append_operator_reply_delta(self, delta: str) -> None:
+        self.operator_reply_streaming_content += delta
+        self.chat_notice = "Reply streaming."
+        self._request_chat_scroll_to_bottom()
+        self._update_view()
+
     def _complete_operator_reply(self, reply: str, error: str) -> None:
         self.operator_reply_pending = False
+        final_reply = reply.strip() or self.operator_reply_streaming_content.strip()
+        self.operator_reply_streaming_content = ""
         if error:
             self.chat_notice = f"Reply failed: {error}"
-        elif reply.strip():
+        elif final_reply:
             append_chat_message(
                 self.mission_root,
                 self.mission_id,
-                reply.strip(),
+                final_reply,
                 role="orchestrator",
                 kind="reply",
             )
             self.chat_notice = "Reply received."
+            self._request_chat_scroll_to_bottom()
             self._load_snapshot(force=True)
         else:
             self.chat_notice = "Reply backend returned no text."
@@ -1055,7 +1144,16 @@ def _help_text(page: str, *, composing_chat: bool) -> str:
     if composing_chat:
         return "Type message | Enter send | Esc cancel"
     if page == "overview":
-        return "1-7 page | h/l tab | Tab pane | j/k scroll pane | s start | r refresh | q quit"
+        return (
+            "1-7 page | h/l tab | Tab pane | j/k PgUp/PgDn Home/End scroll | "
+            "s start | r refresh | q quit"
+        )
     if page == "chat":
-        return "1-7 page | h/l tab | j/k scroll | c compose | s start | r refresh | q quit"
-    return "1-7 page | h/l tab | j/k scroll | n/p select | Enter open | s start | r refresh | q quit"
+        return (
+            "1-7 page | h/l tab | j/k PgUp/PgDn Home/End scroll | c compose | "
+            "s start | r refresh | q quit"
+        )
+    return (
+        "1-7 page | h/l tab | j/k PgUp/PgDn Home/End scroll | n/p select | "
+        "Enter open | s start | r refresh | q quit"
+    )

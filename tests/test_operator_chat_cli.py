@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from agent_orchestrator.cli import main, parse_args
 from agent_orchestrator.core.operator_chat import (
     build_operator_chat_command,
@@ -7,6 +9,8 @@ from agent_orchestrator.core.operator_chat import (
     bundled_pi_operator_skill_path,
     bundled_pi_prompt_templates_path,
 )
+
+pytestmark = pytest.mark.host_cli
 
 
 def test_parse_chat_shortcut_accepts_backend_model_provider_and_query():

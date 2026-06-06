@@ -9,6 +9,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from agent_orchestrator.cli import main
 from agent_orchestrator.core.mission.state import MissionStateStore
 from agent_orchestrator.core.models import (
@@ -19,13 +21,17 @@ from agent_orchestrator.core.models import (
     RunResult,
     ValidationAssertion,
 )
+from agent_orchestrator.core.run.models import RunStarted
 from agent_orchestrator.core.run_store import RunStore
 from agent_orchestrator.issue_sources.local_files import issue_from_task_file
 from agent_orchestrator_tui.mission_control import (
     load_mission_control_snapshot,
     render_mission_control_snapshot,
 )
+from agent_orchestrator_tui.mission_control.data.chat.store import append_chat_message
 from agent_orchestrator_tui.mission_control.rendering.evidence.png import render_png_preview
+
+pytestmark = pytest.mark.tui
 
 
 def seed_control_data(tmp_path: Path) -> tuple[Path, Path]:
@@ -433,6 +439,59 @@ def test_mission_control_snapshot_counts_passed_milestones_separately(
     assert "Target: mission-control-demo" in chat
 
 
+def test_mission_control_home_shows_feature_assertion_details_from_contract(
+    tmp_path: Path,
+) -> None:
+    mission_root, runs_db = seed_control_data(tmp_path)
+    store = MissionStateStore(mission_root, "mission-control-demo")
+    task = store.load_feature_tasks()[0]
+    store.save_feature_tasks((replace(task, validation_assertion_ids=()),))
+
+    snapshot = load_mission_control_snapshot(
+        mission_root=mission_root,
+        mission_id="mission-control-demo",
+        runs_db=runs_db,
+    )
+
+    overview = render_mission_control_snapshot(snapshot, page="overview", width=120, height=72)
+    tasks = render_mission_control_snapshot(snapshot, page="tasks", width=120, height=72)
+
+    assert "Validation Assertions" in overview
+    assert "A001 [pass] scrutiny required: Operator can inspect worker logs" in overview
+    assert "Evidence: run-1:agent.log, run-1:behavior/home.png" in overview
+    assert "No validation contracts linked" not in overview
+    assert "Validation assertions:" in tasks
+    assert "A001 [pass] scrutiny required: Operator can inspect worker logs" in tasks
+
+
+def test_mission_control_ignores_prose_evidence_when_discovering_files(
+    tmp_path: Path,
+) -> None:
+    mission_root, runs_db = seed_control_data(tmp_path)
+    store = MissionStateStore(mission_root, "mission-control-demo")
+    assertion = store.load_validation_contract()[0]
+    store.save_validation_contract(
+        (
+            replace(
+                assertion,
+                evidence=(
+                    "validator checked runtime output and reviewed a long prose transcript "
+                    + "x" * 400,
+                ),
+            ),
+        )
+    )
+
+    snapshot = load_mission_control_snapshot(
+        mission_root=mission_root,
+        mission_id="mission-control-demo",
+        runs_db=runs_db,
+    )
+
+    assert snapshot.validation_assertions[0].evidence
+    assert render_mission_control_snapshot(snapshot, page="overview", width=120, height=72)
+
+
 def test_mission_control_cli_snapshot(tmp_path: Path, capsys) -> None:
     mission_root, runs_db = seed_control_data(tmp_path)
 
@@ -709,6 +768,71 @@ def test_mission_control_cli_can_configure_operator_reply_command(tmp_path: Path
     assert operator_reply("hello") == "reply:hello"
 
 
+def test_mission_control_cli_enables_default_operator_reply(tmp_path: Path) -> None:
+    mission_root, runs_db = seed_control_data(tmp_path)
+
+    with (
+        patch("agent_orchestrator.core.operator_reply.shutil.which", return_value=None),
+        patch("agent_orchestrator_tui.mission_control.run_mission_control_tui") as runner,
+    ):
+        assert (
+            main(
+                [
+                    "mission-control",
+                    "--mission-id",
+                    "mission-control-demo",
+                    "--mission-root",
+                    str(mission_root),
+                    "--runs-db",
+                    str(runs_db),
+                ]
+            )
+            == 0
+        )
+
+    operator_reply = runner.call_args.kwargs["operator_reply"]
+    reply = operator_reply("status")
+    assert "Mission `mission-control-demo` is" in reply
+    assert "Progress:" in reply
+
+
+def test_mission_control_cli_uses_configured_operator_reply_command(
+    tmp_path: Path,
+) -> None:
+    mission_root, runs_db = seed_control_data(tmp_path)
+    command = (
+        f"{sys.executable} -c "
+        "\"import sys; print('configured:' + sys.stdin.read().strip())\""
+    )
+    cfg = tmp_path / "orchestrator.json"
+    cfg.write_text(json.dumps({
+        "project": {"name": "demo"},
+        "repo": {"workspace_root": str(tmp_path)},
+        "operator": {"reply_command": command},
+    }))
+
+    with patch("agent_orchestrator_tui.mission_control.run_mission_control_tui") as runner:
+        assert (
+            main(
+                [
+                    "mission-control",
+                    "--mission-id",
+                    "mission-control-demo",
+                    "--mission-root",
+                    str(mission_root),
+                    "--runs-db",
+                    str(runs_db),
+                    "--config",
+                    str(cfg),
+                ]
+            )
+            == 0
+        )
+
+    operator_reply = runner.call_args.kwargs["operator_reply"]
+    assert operator_reply("hello") == "configured:hello"
+
+
 def test_mission_control_runner_uses_textual_app(tmp_path: Path) -> None:
     from agent_orchestrator_tui.mission_control.terminal.textual_app import (
         run_mission_control_tui,
@@ -845,6 +969,95 @@ def test_mission_control_textual_app_records_live_reply_when_configured(
     assert messages[-1]["content"] == "reply to hi"
 
 
+def test_mission_control_chat_render_keeps_long_transcript_scrollable(tmp_path: Path) -> None:
+    from agent_orchestrator_tui.mission_control.rendering.snapshot import _render_sections
+
+    mission_root, runs_db = seed_control_data(tmp_path)
+    long_reply = "\n".join(f"stream line {index:02d}" for index in range(40))
+    append_chat_message(
+        mission_root,
+        "mission-control-demo",
+        long_reply,
+        role="orchestrator",
+        kind="reply",
+    )
+    snapshot = load_mission_control_snapshot(
+        mission_root=mission_root,
+        mission_id="mission-control-demo",
+        runs_db=runs_db,
+    )
+
+    _header, content, _footer = _render_sections(
+        snapshot,
+        page="chat",
+        width=100,
+        content_height=8,
+    )
+    rendered = "\n".join(content)
+
+    assert len(content) > 8
+    assert "stream line 00" in rendered
+    assert "stream line 39" in rendered
+
+
+def test_mission_control_textual_app_streams_live_reply(
+    tmp_path: Path,
+) -> None:
+    import time
+
+    from textual.widgets import Static
+
+    from agent_orchestrator_tui.mission_control.terminal.textual_app import (
+        MissionControlTextualApp,
+    )
+
+    mission_root, runs_db = seed_control_data(tmp_path)
+
+    def reply(message: str) -> str:
+        return f"fallback reply to {message}"
+
+    def stream(message: str, on_delta) -> str:
+        on_delta("partial ")
+        time.sleep(0.3)
+        on_delta(f"reply to {message}")
+        return f"partial reply to {message}"
+
+    reply.stream = stream  # type: ignore[attr-defined]
+    app = MissionControlTextualApp(
+        mission_root=mission_root,
+        mission_id="mission-control-demo",
+        runs_db=runs_db,
+        refresh_seconds=60,
+        operator_reply=reply,
+    )
+
+    async def exercise_app() -> None:
+        async with app.run_test(size=(100, 36)) as pilot:
+            await pilot.press("7", "c")
+            await pilot.press("h", "i", "enter")
+
+            for _ in range(20):
+                await pilot.pause(0.05)
+                content = app.query_one("#content", Static).render()
+                content_text = getattr(content, "plain", str(content))
+                if "partial" in content_text and "streaming" in content_text:
+                    break
+            else:
+                raise AssertionError(content_text)
+
+            await pilot.pause(0.4)
+            notice = app.query_one("#notice", Static).render()
+            notice_text = getattr(notice, "plain", str(notice))
+            assert "Reply received" in notice_text
+
+    asyncio.run(exercise_app())
+    chat_log = mission_root / "mission-control-demo" / "operator-chat.jsonl"
+    messages = [json.loads(line) for line in chat_log.read_text(encoding="utf-8").splitlines()]
+    assert messages[-1]["role"] == "orchestrator"
+    assert messages[-1]["kind"] == "reply"
+    assert messages[-1]["content"] == "partial reply to hi"
+
+
 def test_mission_control_textual_app_queues_live_replies(tmp_path: Path) -> None:
     import time
 
@@ -889,6 +1102,100 @@ def test_mission_control_textual_app_queues_live_replies(tmp_path: Path) -> None
         if message["role"] == "orchestrator" and message["kind"] == "reply"
     ]
     assert replies[-2:] == ["reply to one", "reply to two"]
+
+
+def test_mission_control_textual_app_cancels_and_rejects_empty_chat(
+    tmp_path: Path,
+) -> None:
+    from textual.widgets import Static
+
+    from agent_orchestrator_tui.mission_control.terminal.textual_app import (
+        MissionControlTextualApp,
+    )
+
+    mission_root, runs_db = seed_control_data(tmp_path)
+    chat_log = mission_root / "mission-control-demo" / "operator-chat.jsonl"
+    original_chat = chat_log.read_text(encoding="utf-8")
+    app = MissionControlTextualApp(
+        mission_root=mission_root,
+        mission_id="mission-control-demo",
+        runs_db=runs_db,
+        refresh_seconds=60,
+    )
+
+    async def exercise_app() -> None:
+        async with app.run_test(size=(100, 36)) as pilot:
+            await pilot.press("7", "c")
+            chat_input = app.query_one("#chat-input")
+            await pilot.press("d", "r", "a", "f", "t", "escape")
+
+            notice = app.query_one("#notice", Static).render()
+            notice_text = getattr(notice, "plain", str(notice))
+            assert "Draft discarded" in notice_text
+            assert not chat_input.has_class("composing")
+
+            await pilot.press("c", "enter")
+            notice = app.query_one("#notice", Static).render()
+            notice_text = getattr(notice, "plain", str(notice))
+            assert "Empty message was not saved" in notice_text
+            assert not chat_input.has_class("composing")
+
+    asyncio.run(exercise_app())
+    assert chat_log.read_text(encoding="utf-8") == original_chat
+
+
+def test_mission_control_textual_app_reports_reply_failures_and_empty_replies(
+    tmp_path: Path,
+) -> None:
+    from textual.widgets import Static
+
+    from agent_orchestrator_tui.mission_control.terminal.textual_app import (
+        MissionControlTextualApp,
+    )
+
+    mission_root, runs_db = seed_control_data(tmp_path)
+    calls: list[str] = []
+
+    def reply(message: str) -> str:
+        calls.append(message)
+        if message == "boom":
+            raise RuntimeError("backend unavailable")
+        return "   "
+
+    app = MissionControlTextualApp(
+        mission_root=mission_root,
+        mission_id="mission-control-demo",
+        runs_db=runs_db,
+        refresh_seconds=60,
+        operator_reply=reply,
+    )
+
+    async def exercise_app() -> None:
+        async with app.run_test(size=(100, 36)) as pilot:
+            await pilot.press("7", "c")
+            await pilot.press("b", "o", "o", "m", "enter")
+            await pilot.pause(0.2)
+
+            notice = app.query_one("#notice", Static).render()
+            notice_text = getattr(notice, "plain", str(notice))
+            assert "Reply failed: backend unavailable" in notice_text
+
+            await pilot.press("c")
+            await pilot.press("e", "m", "p", "t", "y", "enter")
+            await pilot.pause(0.2)
+
+            notice = app.query_one("#notice", Static).render()
+            notice_text = getattr(notice, "plain", str(notice))
+            assert "Reply backend returned no text" in notice_text
+
+    asyncio.run(exercise_app())
+    chat_log = mission_root / "mission-control-demo" / "operator-chat.jsonl"
+    messages = [json.loads(line) for line in chat_log.read_text(encoding="utf-8").splitlines()]
+    assert calls == ["boom", "empty"]
+    assert messages[-2]["role"] == "operator"
+    assert messages[-2]["content"] == "boom"
+    assert messages[-1]["role"] == "operator"
+    assert messages[-1]["content"] == "empty"
 
 
 def test_mission_control_overview_uses_sticky_pane_headers(tmp_path: Path) -> None:
@@ -1087,7 +1394,10 @@ def test_mission_control_tasks_page_lifts_repeated_mission_scope(tmp_path: Path)
             FeatureTaskRecord(
                 feature_task_id="F003",
                 milestone_id="M001",
-                title="Timer state can be persisted or exposed through a local mechanism that both CLI a...",
+                title=(
+                    "Timer state can be persisted or exposed through a local mechanism "
+                    "that both CLI a..."
+                ),
                 scope=(
                     f"Mission goal: {shared_goal}\n\n"
                     "Acceptance criterion: Timer state can be persisted or exposed through a local "
@@ -1116,8 +1426,15 @@ def test_mission_control_tasks_page_lifts_repeated_mission_scope(tmp_path: Path)
     assert "│   Dependencies:" in tasks
     assert "│     - F001" in tasks
     assert "F003 [planned]" in tasks
-    assert "│     Timer state can be persisted or exposed through a local mechanism that both CLI and macOS" in tasks
-    assert "Timer state can be persisted or exposed through a local mechanism that both CLI a..." not in tasks
+    assert (
+        "│     Timer state can be persisted or exposed through a local mechanism that both "
+        "CLI and macOS"
+        in tasks
+    )
+    assert (
+        "Timer state can be persisted or exposed through a local mechanism that both CLI a..."
+        not in tasks
+    )
     assert "│   Acceptance:" in tasks
     assert "│     A CLI command can start, pause, and inspect a timer." in tasks
     assert "│     CLI configuration supports work and break durations." in tasks
@@ -1180,6 +1497,293 @@ def test_mission_control_displays_paused_when_state_running_without_live_worker(
     assert "MISSION CONTROL | mission-control-demo | paused (state: running)" in overview
     assert "Worker Activity - paused" in overview
     assert "No live worker is currently recorded." in overview
+
+
+def test_mission_control_displays_telemetry_pending_for_running_feature_without_run_row(
+    tmp_path: Path,
+) -> None:
+    mission_root, _runs_db = seed_control_data(tmp_path)
+    store = MissionStateStore(mission_root, "mission-control-demo")
+    store.save_mission_state(
+        {
+            "status": "running",
+            "current_milestone_id": "M001",
+            "current_feature_task_id": "F001",
+            "next_recommended_action": "Wait for worker telemetry.",
+        }
+    )
+    store.save_milestones(
+        (
+            MilestoneRecord(
+                milestone_id="M001",
+                title="Operator surface",
+                objective="Expose mission state",
+                status="running",
+                feature_task_ids=("F001",),
+                validation_assertion_ids=("A001",),
+            ),
+        )
+    )
+    store.save_feature_tasks(
+        (
+            FeatureTaskRecord(
+                feature_task_id="F001",
+                milestone_id="M001",
+                title="Build TUI",
+                scope="Show logs and artifacts",
+                status="running",
+                validation_assertion_ids=("A001",),
+            ),
+        )
+    )
+    snapshot = load_mission_control_snapshot(
+        mission_root=mission_root,
+        mission_id="mission-control-demo",
+        runs_db=None,
+    )
+
+    overview = render_mission_control_snapshot(
+        snapshot,
+        page="overview",
+        width=100,
+        height=48,
+    )
+
+    assert snapshot.status == "running"
+    assert snapshot.display_status == "running"
+    assert "MISSION CONTROL | mission-control-demo | running" in overview
+    assert "Worker Activity - telemetry pending" in overview
+    assert "A feature task is marked running." in overview
+
+
+def test_mission_control_home_prefers_current_needs_repair_feature(
+    tmp_path: Path,
+) -> None:
+    mission_root, runs_db = seed_control_data(tmp_path)
+    store = MissionStateStore(mission_root, "mission-control-demo")
+    store.save_mission_state(
+        {
+            "status": "needs_repair",
+            "current_milestone_id": "M001",
+            "current_feature_task_id": "F003",
+            "next_recommended_action": "Repair F003.",
+        }
+    )
+    store.save_milestones(
+        (
+            MilestoneRecord(
+                milestone_id="M001",
+                title="Operator surface",
+                objective="Expose mission state",
+                status="needs_repair",
+                feature_task_ids=("F001", "F002", "F003", "F004"),
+                validation_assertion_ids=("A001",),
+            ),
+        )
+    )
+    store.save_feature_tasks(
+        (
+            FeatureTaskRecord(
+                feature_task_id="F001",
+                milestone_id="M001",
+                title="First slice",
+                scope="Already passed",
+                status="passed",
+            ),
+            FeatureTaskRecord(
+                feature_task_id="F002",
+                milestone_id="M001",
+                title="Second slice",
+                scope="Already passed",
+                status="passed",
+            ),
+            FeatureTaskRecord(
+                feature_task_id="F003",
+                milestone_id="M001",
+                title="Repair target",
+                scope="Worked on and now needs repair",
+                status="needs_repair",
+            ),
+            FeatureTaskRecord(
+                feature_task_id="F004",
+                milestone_id="M001",
+                title="Future slice",
+                scope="Not started",
+                status="planned",
+            ),
+        )
+    )
+    snapshot = load_mission_control_snapshot(
+        mission_root=mission_root,
+        mission_id="mission-control-demo",
+        runs_db=runs_db,
+    )
+
+    overview = render_mission_control_snapshot(snapshot, page="overview", width=100, height=56)
+
+    assert "Active Feature F003" in overview
+    assert "Task: F003" in overview
+    assert "needs_repair" in overview
+    assert "Repair target" in overview
+
+
+def test_mission_control_textual_home_auto_selection_follows_new_active_feature(
+    tmp_path: Path,
+) -> None:
+    from textual.widgets import Static
+
+    from agent_orchestrator_tui.mission_control.terminal.textual_app import (
+        MissionControlTextualApp,
+    )
+
+    mission_root, runs_db = seed_control_data(tmp_path)
+    store = MissionStateStore(mission_root, "mission-control-demo")
+    store.save_mission_state(
+        {
+            "status": "running",
+            "current_milestone_id": "M001",
+            "current_feature_task_id": "F002",
+        }
+    )
+    store.save_milestones(
+        (
+            MilestoneRecord(
+                milestone_id="M001",
+                title="Operator surface",
+                objective="Expose mission state",
+                status="running",
+                feature_task_ids=("F001", "F002", "F003"),
+                validation_assertion_ids=("A001",),
+            ),
+        )
+    )
+    store.save_feature_tasks(
+        (
+            FeatureTaskRecord(
+                feature_task_id="F001",
+                milestone_id="M001",
+                title="First slice",
+                scope="Already passed",
+                status="passed",
+            ),
+            FeatureTaskRecord(
+                feature_task_id="F002",
+                milestone_id="M001",
+                title="Second slice",
+                scope="Currently running",
+                status="running",
+            ),
+            FeatureTaskRecord(
+                feature_task_id="F003",
+                milestone_id="M001",
+                title="Third slice",
+                scope="Next repair target",
+                status="planned",
+            ),
+        )
+    )
+
+    app = MissionControlTextualApp(
+        mission_root=mission_root,
+        mission_id="mission-control-demo",
+        runs_db=runs_db,
+        refresh_seconds=60,
+    )
+
+    async def exercise_app() -> None:
+        async with app.run_test(size=(100, 36)):
+            detail = app.query_one("#overview-feature", Static)
+            detail_text = getattr(detail.render(), "plain", str(detail.render()))
+            assert "Task: F002" in detail_text
+
+            store.save_mission_state(
+                {
+                    "status": "needs_repair",
+                    "current_milestone_id": "M001",
+                    "current_feature_task_id": "F003",
+                }
+            )
+            store.save_feature_tasks(
+                (
+                    FeatureTaskRecord(
+                        feature_task_id="F001",
+                        milestone_id="M001",
+                        title="First slice",
+                        scope="Already passed",
+                        status="passed",
+                    ),
+                    FeatureTaskRecord(
+                        feature_task_id="F002",
+                        milestone_id="M001",
+                        title="Second slice",
+                        scope="Already passed",
+                        status="passed",
+                    ),
+                    FeatureTaskRecord(
+                        feature_task_id="F003",
+                        milestone_id="M001",
+                        title="Third slice",
+                        scope="Needs repair after worker attempt",
+                        status="needs_repair",
+                    ),
+                )
+            )
+            app._load_snapshot(force=True)
+            app._update_view()
+
+            detail_text = getattr(detail.render(), "plain", str(detail.render()))
+            assert "Task: F003" in detail_text
+            assert "Third slice" in detail_text
+            assert "needs_repair" in detail_text
+
+    asyncio.run(exercise_app())
+
+
+def test_mission_control_tails_live_agent_attempt_log(tmp_path: Path) -> None:
+    mission_root, runs_db = seed_control_data(tmp_path)
+    mission_id = "mission-control-demo"
+    store = MissionStateStore(mission_root, mission_id)
+    store.record_feature_started(milestone_id="M001", feature_task_id="F001")
+    run_id = "live-run"
+    run_dir = tmp_path / "runs" / run_id
+    workspace = tmp_path / "workspace" / run_id
+    run_dir.mkdir(parents=True)
+    workspace.mkdir(parents=True)
+    (run_dir / "agent-attempt-1.log").write_text("worker started\nediting files\n", encoding="utf-8")
+    task = tmp_path / "live-run.md"
+    task.write_text("# Live run\n", encoding="utf-8")
+    run_store = RunStore(runs_db)
+    try:
+        run_store.record_run_started(
+            run_id,
+            RunStarted(
+                issue=issue_from_task_file("F001", task),
+                agent="codex",
+                workspace=workspace,
+                run_dir=run_dir,
+                branch="runner/f001",
+                base_sha="abc",
+                command=("codex", "exec"),
+                mission_id=mission_id,
+                milestone_id="M001",
+                feature_task_id="F001",
+                run_role="worker",
+            ),
+        )
+    finally:
+        run_store.close()
+
+    snapshot = load_mission_control_snapshot(
+        mission_root=mission_root,
+        mission_id=mission_id,
+        runs_db=runs_db,
+    )
+    overview = render_mission_control_snapshot(snapshot, page="overview", width=100, height=48)
+
+    assert snapshot.has_live_worker
+    assert "Active Worker live-run  F001" in overview
+    assert "agent-attempt-1.log | worker started" in overview
+    assert "agent-attempt-1.log | editing files" in overview
 
 
 def test_mission_control_textual_app_can_start_paused_mission(
@@ -1284,7 +1888,10 @@ def test_mission_control_textual_full_operator_flow(tmp_path: Path) -> None:
             FeatureTaskRecord(
                 feature_task_id="F003",
                 milestone_id="M001",
-                title="Timer state can be persisted or exposed through a local mechanism that both CLI a...",
+                title=(
+                    "Timer state can be persisted or exposed through a local mechanism "
+                    "that both CLI a..."
+                ),
                 scope=(
                     f"Mission goal: {shared_goal}\n\n"
                     "Acceptance criterion: Timer state can be persisted or exposed through a local "
@@ -1404,8 +2011,15 @@ def test_mission_control_textual_full_operator_flow(tmp_path: Path) -> None:
             assert "F002 [planned]" in task_text
             assert "Dependencies:" in task_text
             assert "- F001" in task_text
-            assert "Timer state can be persisted or exposed through a local mechanism that both CLI" in task_text
-            assert "Timer state can be persisted or exposed through a local mechanism that both CLI a..." not in task_text
+            assert (
+                "Timer state can be persisted or exposed through a local mechanism that both CLI"
+                in task_text
+            )
+            assert (
+                "Timer state can be persisted or exposed through a local mechanism that both "
+                "CLI a..."
+                not in task_text
+            )
 
             await pilot.press("7")
             await pilot.pause(0.1)

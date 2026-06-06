@@ -233,7 +233,16 @@ def render_feature_task_markdown(
     lines.extend(["", "## Dependencies", ""])
     lines.extend(f"- `{item}`" for item in (task.dependencies or ("None",)))
     lines.extend(["", "## Validation Assertions", ""])
-    lines.extend(f"- `{a.id}`: {a.statement}" for a in linked)
+    if linked:
+        lines.extend(_validation_assertion_detail_lines(linked))
+    else:
+        lines.append("- No linked validation assertions recorded.")
+    lines.extend(["", "## Implementation Guidance", ""])
+    lines.extend(_implementation_guidance_lines(task, linked))
+    lines.extend(["", "## Required Evidence", ""])
+    lines.extend(_required_evidence_lines(linked))
+    lines.extend(["", "## Completion Checklist", ""])
+    lines.extend(_completion_checklist_lines(task, linked))
     task_file = f"feature-tasks/{task.feature_task_id}-{_slug(task.title)}.md"
     lines.extend(
         [
@@ -260,6 +269,71 @@ def _append_list_section(lines: list[str], title: str, items: tuple[str, ...]) -
     lines.extend([f"## {title}", ""])
     lines.extend(f"- {item}" for item in items)
     lines.append("")
+
+
+def _validation_assertion_detail_lines(
+    assertions: tuple[ValidationAssertion, ...] | list[ValidationAssertion],
+) -> list[str]:
+    lines: list[str] = []
+    for assertion in assertions:
+        requirement = "required" if assertion.required else "optional"
+        lines.append(
+            f"- `{assertion.id}` ({requirement}, {assertion.method}): "
+            f"{assertion.statement}"
+        )
+        if assertion.evidence:
+            lines.append(f"  Evidence expected: {', '.join(assertion.evidence)}")
+    return lines
+
+
+def _implementation_guidance_lines(
+    task: FeatureTask,
+    assertions: tuple[ValidationAssertion, ...] | list[ValidationAssertion],
+) -> list[str]:
+    assertion_ids = ", ".join(f"`{assertion.id}`" for assertion in assertions)
+    target = assertion_ids or "the mission contract"
+    return [
+        (
+            f"- Deliver the smallest coherent product slice that makes "
+            f"`{task.feature_task_id}` demonstrably satisfy {target}."
+        ),
+        "- Use existing project patterns, module boundaries, and validation scripts where possible.",
+        "- Keep changes scoped to this feature task unless a dependency is required to make it runnable.",
+        "- Preserve declared constraints and non-goals; call out unavoidable scope changes in the handoff.",
+    ]
+
+
+def _required_evidence_lines(
+    assertions: tuple[ValidationAssertion, ...] | list[ValidationAssertion],
+) -> list[str]:
+    if not assertions:
+        return [
+            "- Handoff must describe what was changed and why no linked assertion was available.",
+            "- Include validation commands, outputs, and any missing proof explicitly.",
+        ]
+    lines: list[str] = []
+    for assertion in assertions:
+        lines.append(f"- `{assertion.id}`: {assertion.statement}")
+        if assertion.evidence:
+            lines.extend(f"  - {item}" for item in assertion.evidence)
+        else:
+            lines.append("  - Handoff evidence showing pass/fail/unknown status.")
+    return lines
+
+
+def _completion_checklist_lines(
+    task: FeatureTask,
+    assertions: tuple[ValidationAssertion, ...] | list[ValidationAssertion],
+) -> list[str]:
+    checklist = [
+        f"- `{task.feature_task_id}` behavior is implemented and runnable from a clean checkout.",
+        "- Tests or validation commands relevant to this slice have been run and recorded.",
+        "- Handoff lists files changed, validation results, risks, blockers, and follow-up work.",
+    ]
+    assertion_ids = ", ".join(f"`{assertion.id}`" for assertion in assertions)
+    if assertion_ids:
+        checklist.insert(1, f"- Linked assertions are addressed: {assertion_ids}.")
+    return checklist
 
 
 def _one_line(text: str) -> str:

@@ -21,6 +21,7 @@ from agent_orchestrator.core.run.models import (
     Handoff,
     RunConfig,
     RunResult,
+    RunStarted,
 )
 from agent_orchestrator.core.runner_steps import capture_workspace_snapshot, run_validation_commands, worker_status as compute_worker_status
 from agent_orchestrator.core.runner_worker import (
@@ -350,6 +351,26 @@ def run_local(config: RunConfig) -> RunResult:
     )
     env = os.environ.copy()
     env.setdefault("NO_COLOR", "1")
+    (run_dir / "status.txt").write_text(
+        f"Worker command starting for {config.issue.external_id}\n",
+        encoding="utf-8",
+    )
+    if config.run_started_recorder is not None:
+        config.run_started_recorder(
+            RunStarted(
+                issue=config.issue,
+                agent=config.agent,
+                workspace=workspace,
+                run_dir=run_dir,
+                branch=branch,
+                base_sha=base_sha,
+                command=tuple(command),
+                mission_id=config.mission_id,
+                milestone_id=config.milestone_id,
+                feature_task_id=config.feature_task_id,
+                run_role=config.run_role or "worker",
+            )
+        )
 
     worker_execution = execute_worker_attempts(
         command=command,

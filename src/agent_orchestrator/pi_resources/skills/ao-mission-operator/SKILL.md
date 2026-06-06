@@ -13,7 +13,7 @@ Use this skill when operating `agent-orchestrator` from Pi chat, especially for 
 3. For new work, start with mission intake: goal, context summary, constraints, non-goals, actionable acceptance criteria, validation evidence, and external side-effect boundaries.
 4. Run a clarification pass before writing artifacts. Ask the human to confirm or correct assumptions and answer blocking questions about stack, persistence, background runtime, platform scope, notifications, packaging, validation evidence, and external side effects.
 5. Persist intake as a structured `discussion.json` packet, then create or update mission artifacts with `agent-orchestrator plan-mission --discussion-file <discussion.json>`; do not run workers until the human approves the plan.
-6. After approval, advance at most one feature slice at a time with `agent-orchestrator run-mission`; use `--tui` to monitor live Mission Control in the same command, and use `--dry-run` only to preview selection without executing.
+6. After approval, advance the mission with `agent-orchestrator run-mission`; by default it runs until completion or a stop condition. Use `--max-feature-runs N` only for an intentionally bounded slice, `--tui` to monitor live Mission Control in the same command, and `--dry-run` only to preview selection without executing.
 7. Use `mission-summary`, `mission-control --snapshot`, `list-runs`, and `show-run` for status and evidence.
 
 ## Clarification pass

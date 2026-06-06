@@ -7,7 +7,11 @@ import re
 import textwrap
 from pathlib import Path
 
-from agent_orchestrator.core.mission.models import DiscoveredIssue, FeatureTaskRecord
+from agent_orchestrator.core.mission.models import (
+    DiscoveredIssue,
+    FeatureTaskRecord,
+    ValidationAssertion,
+)
 from agent_orchestrator_tui.mission_control.domain.models import (
     ACTIVE_WORK_STATUSES,
     CHAT_LOG_FILENAME,
@@ -16,6 +20,17 @@ from agent_orchestrator_tui.mission_control.domain.models import (
     MissionControlSnapshot,
     StructuredRecord,
 )
+
+_ACTIVE_FEATURE_STATUS_ORDER = (
+    "running",
+    "validating",
+    "repairing",
+    "needs_repair",
+    "blocked",
+    "planned",
+    "pending",
+)
+_INACTIVE_FEATURE_STATUSES = {"passed", "archived"}
 
 
 def render_mission_control_snapshot(
@@ -122,7 +137,10 @@ def _footer_lines(
 ) -> list[str]:
     if composing_chat:
         return [f"Compose: {chat_draft}"]
-    prefix = "Keys: 1-7 pages | ←/→ tabs | ↑/↓/j/k scroll | n/p select | Enter expand | s start"
+    prefix = (
+        "Keys: 1-7 pages | ←/→ tabs | ↑/↓/j/k PgUp/PgDn Home/End scroll | "
+        "n/p select | Enter expand | s start"
+    )
     if page == "chat":
         prefix += " | c compose"
     return [f"{prefix} | PgUp/PgDn page | r refresh | q quit"]
@@ -177,7 +195,7 @@ def _overview_lines(snapshot: MissionControlSnapshot, width: int, height: int) -
         width,
     )
 
-    worker_title = _worker_panel_title(active_run)
+    worker_title = _worker_panel_title(snapshot, active_run)
     worker_box = _box_auto(
         worker_title.strip(),
         _active_worker_lines(snapshot, active_run),
@@ -211,7 +229,15 @@ def _overview_lines(snapshot: MissionControlSnapshot, width: int, height: int) -
 
 
 def _active_feature_task(snapshot: MissionControlSnapshot) -> FeatureTaskRecord | None:
-    for status in ("running", "validating", "repairing", "planned", "pending"):
+    current_id = str(snapshot.combined_mission.get("current_feature_task_id") or "")
+    if current_id:
+        for task in snapshot.feature_tasks:
+            if (
+                task.feature_task_id == current_id
+                and task.status not in _INACTIVE_FEATURE_STATUSES
+            ):
+                return task
+    for status in _ACTIVE_FEATURE_STATUS_ORDER:
         for task in snapshot.feature_tasks:
             if task.status == status:
                 return task
@@ -231,8 +257,10 @@ def _active_worker_run(snapshot: MissionControlSnapshot) -> dict[str, object] | 
     return snapshot.runs[0]
 
 
-def _worker_panel_title(run: dict[str, object] | None) -> str:
+def _worker_panel_title(snapshot: MissionControlSnapshot, run: dict[str, object] | None) -> str:
     if run is None:
+        if snapshot.status == "running" and snapshot.has_running_feature:
+            return "Worker Activity - telemetry pending"
         return "Worker Activity - paused"
     if str(run.get("status")) in ACTIVE_WORK_STATUSES:
         return (
@@ -256,11 +284,7 @@ def _active_feature_lines(
             f"Goal: {mission.get('goal', '-')}",
             f"Next: {_next_action_text(snapshot)}",
         ]
-    assertions = {
-        assertion.id: assertion
-        for assertion in snapshot.validation_assertions
-        if assertion.id in task.validation_assertion_ids
-    }
+    assertions = _assertions_for_task(snapshot, task)
     lines = [
         f"Task: {task.feature_task_id}",
         "Title:",
@@ -276,15 +300,34 @@ def _active_feature_lines(
         lines.extend(f"- {dependency}" for dependency in task.dependencies)
     else:
         lines.append("- none")
-    lines.extend(["", "Expected Behavior"])
+    lines.extend(["", "Validation Assertions"])
     if assertions:
-        for assertion in assertions.values():
-            lines.append(f"- {assertion.statement}")
+        for assertion in assertions:
+            requirement = "required" if assertion.required else "optional"
+            lines.append(
+                f"- {assertion.id} [{assertion.status}] "
+                f"{assertion.method} {requirement}: {assertion.statement}"
+            )
+            if assertion.evidence:
+                lines.append(f"  Evidence: {', '.join(assertion.evidence)}")
     else:
         lines.append("- No validation contracts linked")
     lines.extend(["", "Description", task.scope])
     lines.extend(["", "Next", _next_action_text(snapshot)])
     return lines
+
+
+def _assertions_for_task(
+    snapshot: MissionControlSnapshot,
+    task: FeatureTaskRecord,
+) -> tuple[ValidationAssertion, ...]:
+    task_id = task.feature_task_id
+    linked_ids = set(task.validation_assertion_ids)
+    return tuple(
+        assertion
+        for assertion in snapshot.validation_assertions
+        if assertion.id in linked_ids or task_id in assertion.applicable_feature_task_ids
+    )
 
 
 def _feature_list_lines(
@@ -323,6 +366,11 @@ def _active_worker_lines(
     run: dict[str, object] | None,
 ) -> list[str]:
     if run is None:
+        if snapshot.status == "running" and snapshot.has_running_feature:
+            return [
+                "A feature task is marked running.",
+                "Run telemetry has not been recorded yet; worker output will appear after the run store updates.",
+            ]
         if snapshot.status == "running":
             return [
                 "No live worker is currently recorded.",
@@ -449,6 +497,10 @@ def _fit_lines(lines: list[str], width: int, height: int) -> list[str]:
     return fitted
 
 
+def _fit_width_lines(lines: list[str], width: int) -> list[str]:
+    return [_fit(line, width) for line in lines]
+
+
 def _fit(line: str, width: int, *, fill: str = " ") -> str:
     if width <= 0:
         return ""
@@ -510,9 +562,19 @@ def _task_lines(
         lines.append(f"  Milestone: {task.milestone_id}")
         lines.extend(_task_specific_scope_lines(task, indent="  "))
         lines.extend(_task_dependency_lines(task, indent="  "))
+        task_assertions = _assertions_for_task(snapshot, task)
+        if task_assertions:
+            lines.append("  Validation assertions:")
+            for assertion in task_assertions:
+                requirement = "required" if assertion.required else "optional"
+                lines.append(
+                    f"  - {assertion.id} [{assertion.status}] "
+                    f"{assertion.method} {requirement}: {assertion.statement}"
+                )
+        else:
+            lines.append(f"  Validation: {_join_or_dash(task.validation_assertion_ids)}")
         lines.extend(
             [
-                f"  Validation: {_join_or_dash(task.validation_assertion_ids)}",
                 f"  Runs: {', '.join(task.latest_run_refs) if task.latest_run_refs else '-'}",
                 f"  Repairs: {', '.join(task.repair_task_ids) if task.repair_task_ids else '-'}",
             ]
@@ -749,8 +811,8 @@ def _artifact_lines(
 
 
 def _chat_lines(snapshot: MissionControlSnapshot, width: int, height: int) -> list[str]:
+    del height
     width = max(58, width)
-    height = max(16, height)
     active_task = _active_feature_task(snapshot)
     active_run = _active_worker_run(snapshot)
     guidance_lines = _chat_guidance_lines(snapshot, active_task)
@@ -768,7 +830,7 @@ def _chat_lines(snapshot: MissionControlSnapshot, width: int, height: int) -> li
             "─" * min(width, 17),
             *_wrap_panel_lines(guidance_lines, width),
         ]
-        return _fit_lines(lines, width, height)
+        return _fit_width_lines(lines, width)
 
     gap = 3
     left_width = max(36, int(width * 0.6))
@@ -776,14 +838,12 @@ def _chat_lines(snapshot: MissionControlSnapshot, width: int, height: int) -> li
     if left_width + right_width + gap > width:
         left_width = width - right_width - gap
 
-    guidance_height = min(max(5, len(guidance_lines) + 2), max(5, height // 3))
-    max_body_height = max(1, height - guidance_height - 3)
     transcript_lines = _wrap_panel_lines(_chat_transcript_lines(snapshot), left_width)
     context_lines = _wrap_panel_lines(
         _chat_context_lines(snapshot, active_task, active_run),
         right_width,
     )
-    body_height = min(max(6, len(transcript_lines), len(context_lines)), max_body_height)
+    body_height = max(6, len(transcript_lines), len(context_lines))
     transcript = _fit_lines(
         transcript_lines,
         left_width,
@@ -808,9 +868,9 @@ def _chat_lines(snapshot: MissionControlSnapshot, width: int, height: int) -> li
             "Guidance Contract",
             "─" * min(width, 17),
             *_wrap_panel_lines(guidance_lines, width),
-        ][:guidance_height]
+        ]
     )
-    return _fit_lines(lines, width, height)
+    return _fit_width_lines(lines, width)
 
 
 def _chat_transcript_lines(snapshot: MissionControlSnapshot) -> list[str]:

@@ -14,7 +14,7 @@ from typing import Callable
 from agent_orchestrator.core.config import OrchestratorConfig, enforce_security_policy, resolve_role
 from agent_orchestrator.core.issues.discovered import TERMINAL_STATUSES
 from agent_orchestrator.core.local_runner import run_local
-from agent_orchestrator.core.models import BehaviorCheck, DiscoveredIssue, FeatureTask, MissionApproval, MissionMilestone, NormalizedIssue, ValidationAssertion
+from agent_orchestrator.core.models import BehaviorCheck, DiscoveredIssue, FeatureTask, LifecycleEvent, MissionApproval, MissionMilestone, NormalizedIssue, ValidationAssertion
 from agent_orchestrator.core.mission.artifacts import MissionArtifactError
 from agent_orchestrator.core.mission.discovered_issues import (
     issue_ids_for_repair,
@@ -24,11 +24,13 @@ from agent_orchestrator.core.mission.discovered_issues import (
     record_merge_attempt_issue,
     record_resolved_repair_issue,
 )
+from agent_orchestrator.core.mission.master_log import write_master_run_log
 from agent_orchestrator.core.mission.repair import RepairTaskInput, render_repair_task
 from agent_orchestrator.core.mission.state import MissionStateStore
+from agent_orchestrator.core.mission.status import derive_feature_status
 from agent_orchestrator.core.mission.validation import MilestoneVerdict, aggregate_milestone_verdict
 from agent_orchestrator.core.prompt_bundle import load_prompt_provenance
-from agent_orchestrator.core.run.models import DEFAULT_AGENT_MAX_TURNS, RunConfig, RunResult
+from agent_orchestrator.core.run.models import DEFAULT_AGENT_MAX_TURNS, RunConfig, RunResult, RunStarted
 from agent_orchestrator.merge.queue import IntegrationCandidate, MergeAttempt, land_integration_branch, prepare_integration_workspace
 
 RunnerCallable = Callable[[RunConfig], RunResult]
@@ -85,14 +87,15 @@ def run_mission(
     mission_root: Path,
     mission_id: str,
     config: OrchestratorConfig,
-    max_feature_runs: int = 1,
+    max_feature_runs: int | None = None,
     dry_run: bool = True,
     runner: RunnerCallable = run_local,
     run_recorder: Callable[[RunResult], None] | None = None,
+    run_start_recorder: Callable[[RunStarted], None] | None = None,
 ) -> MissionRunSummary:
-    """Advance an approved mission by up to max_feature_runs serial feature tasks."""
+    """Advance an approved mission until complete, stopped, or an explicit run cap is reached."""
 
-    if max_feature_runs < 1:
+    if max_feature_runs is not None and max_feature_runs < 1:
         raise MissionArtifactError("--max-feature-runs must be at least 1")
 
     mission_dir = mission_root / mission_id
@@ -104,20 +107,26 @@ def run_mission(
     approved = _mission_has_valid_approval(mission)
     if not approved:
         selection = select_next_feature(mission_dir, mission_id)
+        write_master_run_log(mission_dir, workspace_root=config.repo.workspace_root)
         return MissionRunSummary(mission_id, True, selection, status=str(state.get("status", "planned")), message="mission is not approved; refusing write mode")
 
+    _reconcile_repair_statuses(mission_dir, mission_id)
+    mission = _read_json(mission_dir / "mission.json")
+    state = _read_json(mission_dir / "mission_state.json")
     selection = _select_next_mission_work(mission_dir, mission_id, repair_enabled=config.repair.enabled)
     if selection is None:
         _write_status_report(mission_dir, mission, state, next_action="No runnable feature tasks remain.")
+        write_master_run_log(mission_dir, workspace_root=config.repo.workspace_root)
         return MissionRunSummary(mission_id, dry_run, None, status=str(state.get("status", "approved")), message="no runnable feature tasks")
     if dry_run:
         _write_status_report(mission_dir, mission, state, next_action=f"Next feature task: {selection.feature_task_id}")
+        write_master_run_log(mission_dir, workspace_root=config.repo.workspace_root)
         return MissionRunSummary(mission_id, True, selection, status=str(state.get("status", "approved")), message=_expected_command(selection))
 
     integration = _prepare_mission_integration_context(mission_id=mission_id, config=config)
     run_config_source = _config_for_integration(config, integration.root) if integration else config
     run_ids: list[str] = []
-    for _ in range(max(0, max_feature_runs)):
+    while max_feature_runs is None or len(run_ids) < max_feature_runs:
         selection = _select_next_mission_work(mission_dir, mission_id, repair_enabled=config.repair.enabled)
         if selection is None:
             break
@@ -127,6 +136,8 @@ def run_mission(
         )
 
         run_config = build_feature_run_config(run_config_source, mission_id, selection)
+        if run_start_recorder is not None:
+            run_config = replace(run_config, run_started_recorder=run_start_recorder)
         result = runner(run_config)
         run_id = result.run_dir.name
         run_ids.append(run_id)
@@ -162,8 +173,19 @@ def run_mission(
                 repair_issue_ids=selection.repair_issue_ids,
                 result=result,
             )
-        unresolved_blocking_issues = any(issue.blocking and issue.status not in TERMINAL_STATUSES for issue in new_issues)
-        feature_status = "passed" if result.status == "pass" and not repair_unresolved and not unresolved_blocking_issues else "needs_repair"
+        risk_decisions = _apply_orchestrator_risk_gate(mission_dir, selection, result)
+        current_feature_issues = tuple(
+            issue
+            for issue in _load_discovered_issues_for_review(mission_dir)
+            if issue.feature_task_id == selection.feature_task_id and issue.status not in TERMINAL_STATUSES
+        )
+        unresolved_blocking_issues = tuple(issue for issue in current_feature_issues if issue.blocking)
+        if result.status == "pass" and not repair_unresolved and not unresolved_blocking_issues:
+            feature_status = "passed"
+        elif any(issue.status == "blocked" for issue in unresolved_blocking_issues):
+            feature_status = "blocked"
+        else:
+            feature_status = "needs_repair"
         if feature_status == "passed" and integration:
             merge_attempt = _land_passed_feature_run(
                 integration=integration,
@@ -174,7 +196,7 @@ def run_mission(
             if merge_attempt.status != "landed":
                 feature_status = "needs_repair"
         store.set_feature_status(selection.feature_task_id, feature_status, run_id=run_id)
-        _write_orchestrator_issue_review(mission_dir, selection, result, boundary="post_task")
+        _write_orchestrator_issue_review(mission_dir, selection, result, boundary="post_task", risk_decisions=risk_decisions)
         verdict = _aggregate_current_milestone(mission_dir, mission_id, selection.milestone_id, run_json_path=run_json_path)
         milestone_status = _refresh_milestone_status(
             mission_dir,
@@ -190,6 +212,7 @@ def run_mission(
         mission_status = _derive_mission_state_after_milestone(mission_dir, milestone_status)
         store.set_mission_status(mission_status, clear_current=mission_status == "passed")
         store.append_timeline_text(f"`feature_finished` `{selection.feature_task_id}` status `{feature_status}` run `{run_id}`")
+        write_master_run_log(mission_dir, workspace_root=config.repo.workspace_root)
         if _should_stop_mission_slice(
             result,
             feature_status=feature_status,
@@ -201,6 +224,7 @@ def run_mission(
     mission = _read_json(mission_dir / "mission.json")
     state = _read_json(mission_dir / "mission_state.json")
     _write_status_report(mission_dir, mission, state, next_action="Continue running mission or repair failed features.")
+    write_master_run_log(mission_dir, workspace_root=config.repo.workspace_root)
     return MissionRunSummary(mission_id, False, selection, tuple(run_ids), str(state.get("status", "running")), "mission advanced")
 
 
@@ -229,6 +253,56 @@ def _should_stop_mission_slice(
         or milestone_status in {"needs_repair", "blocked"}
         or mission_status in {"needs_repair", "blocked"}
     )
+
+
+def _reconcile_repair_statuses(mission_dir: Path, mission_id: str) -> None:
+    """Clear stale repair statuses when current contract/issues prove the feature is healthy."""
+
+    store = MissionStateStore(mission_dir.parent, mission_id)
+    features = store.load_feature_tasks()
+    assertions = store.load_validation_contract()
+    issues = store.load_discovered_issues()
+    store.save_discovered_issues(issues)
+    changed = False
+    for feature in features:
+        if feature.status not in {"needs_repair", "blocked"}:
+            continue
+        derived = derive_feature_status(feature, assertions, issues, strict_unknown=False)
+        if derived != "passed":
+            continue
+        store.set_feature_status(feature.feature_task_id, "passed")
+        store.append_timeline_text(
+            f"`feature_repair_reconciled` `{feature.feature_task_id}` status `passed`"
+        )
+        changed = True
+    if changed:
+        _reconcile_mission_after_feature_repair(mission_dir, mission_id)
+
+
+def _reconcile_mission_after_feature_repair(mission_dir: Path, mission_id: str) -> None:
+    store = MissionStateStore(mission_dir.parent, mission_id)
+    features_doc = store.load_raw_index("feature-tasks.json")
+    milestones_doc = store.load_raw_index("milestones.json")
+    for milestone in milestones_doc.get("milestones", []):
+        if not isinstance(milestone, dict) or milestone.get("status") not in {"needs_repair", "blocked"}:
+            continue
+        feature_ids = set(str(value) for value in milestone.get("feature_task_ids", ()))
+        statuses = [
+            str(feature.get("status", "planned"))
+            for feature in features_doc.get("feature_tasks", [])
+            if isinstance(feature, dict) and str(feature.get("feature_task_id")) in feature_ids
+        ]
+        if any(status in {"needs_repair", "blocked"} for status in statuses):
+            continue
+        new_status = "passed" if statuses and all(status == "passed" for status in statuses) else "running"
+        store.set_milestone_status(str(milestone.get("milestone_id")), new_status)
+    milestones = store.load_milestones()
+    if any(milestone.status in {"needs_repair", "blocked"} for milestone in milestones):
+        return
+    if milestones and all(milestone.status == "passed" for milestone in milestones):
+        store.set_mission_status("passed", clear_current=True)
+    else:
+        store.set_mission_status("running")
 
 
 def _prepare_mission_integration_context(
@@ -684,7 +758,9 @@ def _refresh_milestone_status(
     milestones_doc = store.load_raw_index("milestones.json")
     milestone = next(m for m in milestones_doc["milestones"] if m["milestone_id"] == milestone_id)
     statuses = [f.get("status", "planned") for f in features_doc["feature_tasks"] if f["feature_task_id"] in milestone.get("feature_task_ids", [])]
-    if any(s == "needs_repair" for s in statuses):
+    if any(s == "blocked" for s in statuses):
+        status = "blocked"
+    elif any(s == "needs_repair" for s in statuses):
         status = "needs_repair"
     elif "planned" in statuses or "running" in statuses:
         # Serial execution should keep the current milestone runnable while sibling
@@ -780,7 +856,12 @@ def _record_repair_state(
         if v.required and v.status == "fail"
     )
     original_failure = _load_original_validator_failure(result) if result.repair_attempt else {}
-    failed_assertion_ids = [v.assertion_id for v in failed_verdicts] or list(original_failure.get("failed_assertion_ids", []))
+    failed_assertion_ids = list(
+        dict.fromkeys(
+            [v.assertion_id for v in failed_verdicts]
+            or list(original_failure.get("failed_assertion_ids", []))
+        )
+    )
     validator_reason = "; ".join(v.reason for v in failed_verdicts if v.reason) or str(original_failure.get("validator_reason", ""))
     validator_evidence = "; ".join(v.evidence for v in failed_verdicts if v.evidence) or str(original_failure.get("validator_evidence", ""))
     repair_instructions = (validator_run.repair_instructions if validator_run else "") or str(original_failure.get("repair_instructions", ""))
@@ -850,7 +931,14 @@ def _load_original_validator_failure(result: RunResult) -> dict[str, object]:
     }
 
 
-def _write_orchestrator_issue_review(mission_dir: Path, selection: MissionSelection, result: RunResult, *, boundary: str) -> None:
+def _write_orchestrator_issue_review(
+    mission_dir: Path,
+    selection: MissionSelection,
+    result: RunResult,
+    *,
+    boundary: str,
+    risk_decisions: list[dict[str, object]] | None = None,
+) -> None:
     """Write a host-owned orchestrator review packet after task/milestone boundaries."""
 
     review_dir = mission_dir / "orchestrator-reviews"
@@ -865,6 +953,8 @@ def _write_orchestrator_issue_review(mission_dir: Path, selection: MissionSelect
     )
     open_relevant = tuple(issue for issue in relevant if issue.status not in TERMINAL_STATUSES)
     open_blocking = tuple(issue for issue in open_relevant if issue.blocking)
+    if risk_decisions is None:
+        risk_decisions = _risk_gate_decisions(open_relevant)
     recommendations = _issue_review_recommendations(open_relevant)
     review_json = {
         "schema_version": "1",
@@ -875,16 +965,30 @@ def _write_orchestrator_issue_review(mission_dir: Path, selection: MissionSelect
         "source_run_id": result.run_dir.name,
         "open_issue_ids": [issue.issue_id for issue in open_relevant],
         "open_blocking_issue_ids": [issue.issue_id for issue in open_blocking],
+        "risk_gate_decisions": risk_decisions,
         "recommendations": recommendations,
         "policy": {
             "default_scope": "create scoped repair/follow-up work for the completed feature task",
             "milestone_adjustment_rule": "do not adjust the overall milestone task list unless an issue is severe and affects other steps",
+            "risk_gate_rule": "worker risks are non-blocking by default; promote only high/critical cross-step risks with explicit hard-stop language",
         },
     }
     json_path = review_dir / f"{ordinal:03d}-{suffix}.json"
     md_path = review_dir / f"{ordinal:03d}-{suffix}.md"
     _write_json(json_path, review_json)
-    md_path.write_text(_render_orchestrator_issue_review_markdown(selection, boundary, result.run_dir.name, open_relevant, open_blocking, recommendations, json_path), encoding="utf-8")
+    md_path.write_text(
+        _render_orchestrator_issue_review_markdown(
+            selection,
+            boundary,
+            result.run_dir.name,
+            open_relevant,
+            open_blocking,
+            recommendations,
+            risk_decisions,
+            json_path,
+        ),
+        encoding="utf-8",
+    )
     MissionStateStore(mission_dir.parent, selection.mission_id).append_timeline_text(
         f"`orchestrator_issue_review` boundary `{boundary}` "
         f"for `{selection.feature_task_id}` wrote `{md_path.name}`"
@@ -893,6 +997,130 @@ def _write_orchestrator_issue_review(mission_dir: Path, selection: MissionSelect
 
 def _load_discovered_issues_for_review(mission_dir: Path) -> tuple[DiscoveredIssue, ...]:
     return load_discovered_issues(mission_dir)
+
+
+def _apply_orchestrator_risk_gate(
+    mission_dir: Path,
+    selection: MissionSelection,
+    result: RunResult,
+) -> list[dict[str, object]]:
+    store = MissionStateStore(mission_dir.parent, selection.mission_id)
+    issues = store.load_discovered_issues()
+    relevant = tuple(
+        issue
+        for issue in issues
+        if issue.feature_task_id == selection.feature_task_id
+        and issue.status not in TERMINAL_STATUSES
+    )
+    decisions = _risk_gate_decisions(relevant)
+    promote_ids = {
+        str(decision["issue_id"])
+        for decision in decisions
+        if decision.get("action") == "promote_to_blocker"
+    }
+    if not promote_ids:
+        return decisions
+
+    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    updated: list[DiscoveredIssue] = []
+    promoted: list[str] = []
+    for issue in issues:
+        if issue.issue_id not in promote_ids or issue.status in TERMINAL_STATUSES:
+            updated.append(issue)
+            continue
+        decision = next(item for item in decisions if item["issue_id"] == issue.issue_id)
+        event = LifecycleEvent(
+            event_id=f"risk-gate-{issue.issue_id}-{result.run_dir.name}",
+            timestamp=now,
+            actor="mission-runner",
+            event_type="risk_promoted_to_blocker",
+            affected_ids={
+                "issue_id": issue.issue_id,
+                "feature_task_id": selection.feature_task_id,
+                "run_id": result.run_dir.name,
+            },
+            previous_status=issue.status,
+            new_status="blocked",
+            evidence_refs=(str(result.run_dir / "run.json"),),
+            summary=str(decision.get("reason") or "Orchestrator risk gate promoted this risk to a blocker."),
+        )
+        updated.append(
+            DiscoveredIssue(
+                **{
+                    **issue.__dict__,
+                    "status": "blocked",
+                    "blocking": True,
+                    "updated_at": now,
+                    "history": (*issue.history, event),
+                }
+            )
+        )
+        promoted.append(issue.issue_id)
+    store.save_discovered_issues(tuple(updated))
+    store.append_timeline_text(
+        f"`orchestrator_risk_gate` blocked `{selection.feature_task_id}` "
+        f"from risks `{', '.join(promoted)}`"
+    )
+    return decisions
+
+
+def _risk_gate_decisions(issues: tuple[DiscoveredIssue, ...]) -> list[dict[str, object]]:
+    return [
+        decision
+        for issue in issues
+        if (decision := _risk_gate_decision(issue)) is not None
+    ]
+
+
+def _risk_gate_decision(issue: DiscoveredIssue) -> dict[str, object] | None:
+    if not issue.source_ref.startswith("risks"):
+        return None
+    severe = issue.severity in {"critical", "high"}
+    affects_other_steps = _issue_affects_other_steps(issue)
+    hard_stop = _risk_has_hard_stop_marker(issue)
+    should_block = bool(not issue.blocking and severe and affects_other_steps and hard_stop)
+    if should_block:
+        action = "promote_to_blocker"
+        reason = (
+            "Risk is high/critical, affects later mission steps, and contains explicit "
+            "hard-stop language; continuing could invalidate subsequent work."
+        )
+    elif issue.blocking:
+        action = "already_blocking"
+        reason = "Risk is already blocking; keep execution halted until triaged."
+    else:
+        action = "allow_continue"
+        reason = (
+            "Risk is recorded for orchestrator visibility, but does not meet the "
+            "high bar for blocking the next task."
+        )
+    return {
+        "issue_id": issue.issue_id,
+        "action": action,
+        "severity": issue.severity,
+        "affects_other_steps": affects_other_steps,
+        "hard_stop_language": hard_stop,
+        "reason": reason,
+    }
+
+
+def _risk_has_hard_stop_marker(issue: DiscoveredIssue) -> bool:
+    text = " ".join((issue.title, issue.description, issue.source_ref)).lower()
+    markers = (
+        "cannot continue",
+        "do not continue",
+        "must stop",
+        "stop further",
+        "unsafe to continue",
+        "blocks later",
+        "blocks other",
+        "will invalidate",
+        "invalidates later",
+        "data loss",
+        "security vulnerability",
+        "live trading",
+    )
+    return any(marker in text for marker in markers)
 
 
 def _issue_review_recommendations(issues: tuple[DiscoveredIssue, ...]) -> list[dict[str, object]]:
@@ -933,6 +1161,7 @@ def _render_orchestrator_issue_review_markdown(
     issues: tuple[DiscoveredIssue, ...],
     blocking: tuple[DiscoveredIssue, ...],
     recommendations: list[dict[str, object]],
+    risk_decisions: list[dict[str, object]],
     json_path: Path,
 ) -> str:
     lines = [
@@ -953,6 +1182,8 @@ def _render_orchestrator_issue_review_markdown(
         "## Review policy",
         "",
         "- The orchestrator must review all discovered issues before the next task advances.",
+        "- Treat worker-reported risks as non-blocking evidence by default.",
+        "- Promote a risk to blocking only when it is high/critical, affects later mission steps, and includes explicit hard-stop language.",
         "- Default to scoped repair or follow-up work tied to the just-completed feature task.",
         "- Do not adjust the overall milestone task list for ordinary feature-scoped issues.",
         "- Only recommend milestone-level task changes when an issue is severe and affects other steps.",
@@ -970,6 +1201,19 @@ def _render_orchestrator_issue_review_markdown(
             lines.append(f"- `{issue.issue_id}` `{issue.severity}` `{issue.status}` blocking={issue.blocking} assertions={assertions}: {issue.title}")
     else:
         lines.append("- No open discovered issues at this boundary.")
+    lines.extend(["", "## Risk gate decisions", ""])
+    if risk_decisions:
+        for decision in risk_decisions:
+            lines.append(
+                "- "
+                f"`{decision['issue_id']}`: `{decision['action']}` "
+                f"severity=`{decision['severity']}` "
+                f"affects_other_steps={decision['affects_other_steps']} "
+                f"hard_stop_language={decision['hard_stop_language']} - "
+                f"{decision['reason']}"
+            )
+    else:
+        lines.append("- No risks required a gate decision at this boundary.")
     lines.extend(["", "## Recommended additional work", ""])
     if recommendations:
         for rec in recommendations:

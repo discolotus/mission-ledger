@@ -6,7 +6,7 @@ from agent_orchestrator.core.issues.discovered import (
     from_merge_conflict,
     from_validator_run,
 )
-from agent_orchestrator.core.models import AssertionVerdict, BehaviorResult, ValidatorRun
+from agent_orchestrator.core.models import AssertionVerdict, BehaviorResult, DiscoveredIssue, ValidatorRun
 
 
 MISSION_REFS = {
@@ -22,6 +22,7 @@ def test_from_handoff_preserves_refs_evidence_and_stable_generated_ids():
     issues = from_handoff(
         {
             "not_completed": ["CSV header ordering is unfinished"],
+            "blockers": ["CSV export crashes before writing a file"],
             "risks": ["Large exports may timeout"],
             "followups": ["Add XLSX export later"],
             "acceptance_criteria": [
@@ -37,16 +38,77 @@ def test_from_handoff_preserves_refs_evidence_and_stable_generated_ids():
         "DI-EXPORTCS-RUN001-HANDOFF-002",
         "DI-EXPORTCS-RUN001-HANDOFF-003",
         "DI-EXPORTCS-RUN001-HANDOFF-004",
+        "DI-EXPORTCS-RUN001-HANDOFF-005",
     ]
     assert issues[0].source_type == "handoff"
     assert issues[0].source_ref == "not_completed"
     assert issues[0].evidence_refs == ("_runs/RUN-001/handoff.json", "_runs/RUN-001/diff.patch")
+    assert issues[1].source_ref == "blockers"
+    assert issues[1].blocking is True
+    assert issues[2].source_ref == "risks"
     assert issues[2].blocking is False
-    assert issues[3].assertion_ids == ("A001",)
-    assert issues[3].milestone_id == "M001"
-    assert issues[3].feature_task_id == "F001"
-    assert issues[3].run_id == "RUN-001"
-    assert issues[3].evidence_refs == ("validator.md#A001", "trace.json", "_runs/RUN-001/handoff.json", "_runs/RUN-001/diff.patch")
+    assert issues[3].source_ref == "followups"
+    assert issues[3].blocking is False
+    assert issues[4].assertion_ids == ("A001",)
+    assert issues[4].milestone_id == "M001"
+    assert issues[4].feature_task_id == "F001"
+    assert issues[4].run_id == "RUN-001"
+    assert issues[4].evidence_refs == ("validator.md#A001", "trace.json", "_runs/RUN-001/handoff.json", "_runs/RUN-001/diff.patch")
+
+
+def test_historical_handoff_risks_load_as_nonblocking() -> None:
+    issue = DiscoveredIssue.from_json(
+        {
+            "issue_id": "DI-1",
+            "mission_id": "m1",
+            "source_type": "handoff",
+            "source_ref": "risks",
+            "title": "Later slice still needs integration",
+            "description": "Future integration is not done yet.",
+            "blocking": True,
+        }
+    )
+
+    assert issue.blocking is False
+
+    promoted = DiscoveredIssue.from_json(
+        {
+            "issue_id": "DI-2",
+            "mission_id": "m1",
+            "source_type": "handoff",
+            "source_ref": "risks",
+            "title": "Unsafe live trading guardrail",
+            "description": "Unsafe to continue.",
+            "status": "blocked",
+            "blocking": True,
+        }
+    )
+
+    assert promoted.blocking is True
+
+
+def test_from_handoff_preserves_structured_risk_severity_and_evidence() -> None:
+    issues = from_handoff(
+        {
+            "risks": [
+                {
+                    "title": "Unsafe live trading guardrail",
+                    "description": "Unsafe to continue because this affects later steps.",
+                    "severity": "critical",
+                    "category": "security_risk",
+                    "evidence": ["risk.md"],
+                }
+            ],
+        },
+        MISSION_REFS,
+    )
+
+    assert len(issues) == 1
+    assert issues[0].title == "Unsafe live trading guardrail"
+    assert issues[0].severity == "critical"
+    assert issues[0].category == "security_risk"
+    assert issues[0].blocking is False
+    assert issues[0].evidence_refs == ("risk.md", "_runs/RUN-001/handoff.json", "_runs/RUN-001/diff.patch")
 
 
 def test_from_validator_run_preserves_failed_unknown_verdict_evidence_and_required_blocking():

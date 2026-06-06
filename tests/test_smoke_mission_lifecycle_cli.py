@@ -7,7 +7,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from agent_orchestrator.core.models import Artifact, NormalizedIssue, RunResult
+from agent_orchestrator.core.run_store import RunStore
+
 PROJECT_ROOT = Path(__file__).parent.parent
+
+pytestmark = [pytest.mark.host_cli, pytest.mark.dogfood, pytest.mark.slow]
 
 
 def _run_cli(*args: str, cwd: Path = PROJECT_ROOT) -> subprocess.CompletedProcess[str]:
@@ -32,7 +39,13 @@ def _assert_ok(result: subprocess.CompletedProcess[str]) -> None:
 
 def _init_repo(repo: Path) -> None:
     repo.mkdir(parents=True)
-    subprocess.run(["git", "init"], cwd=repo, text=True, capture_output=True, check=True)
+    subprocess.run(
+        ["git", "init", "--initial-branch=main"],
+        cwd=repo,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
     subprocess.run(["git", "config", "user.email", "smoke@example.test"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.name", "Smoke Test"], cwd=repo, check=True)
     (repo / "README.md").write_text("# Smoke fixture\n", encoding="utf-8")
@@ -117,7 +130,9 @@ Path("validator.json").write_text(json.dumps({
         for assertion_id in assertion_ids
     ],
     "repair_required": not passed,
-    "repair_instructions": "Return to the worker with validator feedback and mark all required assertions pass."
+    "repair_instructions": (
+        "Return to the worker with validator feedback and mark all required assertions pass."
+    )
     if not passed else "",
 }, indent=2), encoding="utf-8")
 print("scripted validator completion: passed=%s" % passed)
@@ -139,7 +154,9 @@ def _write_config(
     )
     validation_command = f"{shlex.quote(sys.executable)} -c {shlex.quote(validation_script)}"
     command_template = f"{shlex.quote(sys.executable)} {shlex.quote(str(scripted_worker))}"
-    validator_command_template = f"{shlex.quote(sys.executable)} {shlex.quote(str(scripted_validator))}"
+    validator_command_template = (
+        f"{shlex.quote(sys.executable)} {shlex.quote(str(scripted_validator))}"
+    )
     path.write_text(
         json.dumps(
             {
@@ -176,6 +193,62 @@ def _write_config(
 
 def _load_json(path: Path) -> dict[str, object]:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _record_run_json(runs_db: Path, run_id: str, data: dict[str, object]) -> None:
+    issue_data = data["issue"]  # type: ignore[index]
+    artifacts = []
+    for item in data.get("artifacts", ()):  # type: ignore[union-attr]
+        path = item.get("path")  # type: ignore[union-attr]
+        artifacts.append(
+            Artifact(
+                item["type"],  # type: ignore[index]
+                item["label"],  # type: ignore[index]
+                Path(path) if path else None,
+                item.get("url"),  # type: ignore[union-attr]
+                item.get("mime_type"),  # type: ignore[union-attr]
+            )
+        )
+    result = RunResult(
+        issue=NormalizedIssue(
+            source=issue_data["source"],  # type: ignore[index]
+            external_id=issue_data["external_id"],  # type: ignore[index]
+            title=issue_data["title"],  # type: ignore[index]
+            body="",
+            url=issue_data.get("url"),  # type: ignore[union-attr]
+            state=issue_data.get("state"),  # type: ignore[union-attr]
+            labels=tuple(issue_data.get("labels", ())),  # type: ignore[union-attr]
+            priority=issue_data.get("priority"),  # type: ignore[union-attr]
+            repo=issue_data.get("repo"),  # type: ignore[union-attr]
+        ),
+        agent=data["agent"],  # type: ignore[arg-type]
+        status=data["status"],  # type: ignore[arg-type]
+        workspace=Path(data["workspace"]),  # type: ignore[arg-type]
+        run_dir=Path(data["run_dir"]),  # type: ignore[arg-type]
+        branch=data["branch"],  # type: ignore[arg-type]
+        base_sha=data["base_sha"],  # type: ignore[arg-type]
+        head_sha=data.get("head_sha"),  # type: ignore[arg-type]
+        command=tuple(data["command"]),  # type: ignore[arg-type]
+        agent_exit_code=data["agent_exit_code"],  # type: ignore[arg-type]
+        timed_out=data["timed_out"],  # type: ignore[arg-type]
+        validation=dict(data["validation"]),  # type: ignore[arg-type]
+        diff_stat=data["diff_stat"],  # type: ignore[arg-type]
+        changed_files=tuple(data["changed_files"]),  # type: ignore[arg-type]
+        artifacts=tuple(artifacts),
+        notes=data.get("notes", ""),  # type: ignore[arg-type]
+        mission_id=data.get("mission_id"),  # type: ignore[arg-type]
+        mission_title=data.get("mission_title"),  # type: ignore[arg-type]
+        milestone_id=data.get("milestone_id"),  # type: ignore[arg-type]
+        milestone_title=data.get("milestone_title"),  # type: ignore[arg-type]
+        feature_task_id=data.get("feature_task_id"),  # type: ignore[arg-type]
+        feature_task_title=data.get("feature_task_title"),  # type: ignore[arg-type]
+        run_role=data.get("run_role"),  # type: ignore[arg-type]
+    )
+    store = RunStore(runs_db)
+    try:
+        store.record_run(run_id, result)
+    finally:
+        store.close()
 
 
 def test_smoke_cli_help_lists_mission_control_commands() -> None:
@@ -399,7 +472,70 @@ def test_smoke_conversation_first_mission_lifecycle_cli(tmp_path: Path) -> None:
     labels = {artifact["label"] for artifact in artifact_items}
     assert {"Evidence packet", "Worker handoff"} & labels
 
+    runs_db = workspace_root / "runs.db"
     for completed_run_id in run_payload["run_ids"]:
         completed_run = _load_json(workspace_root / "_runs" / completed_run_id / "run.json")
         assert completed_run["status"] == "pass"
         assert completed_run["mission_id"] == mission_id
+        _record_run_json(runs_db, completed_run_id, completed_run)
+
+    assert runs_db.exists()
+
+    mission_control = _run_cli(
+        "mission-control",
+        "--mission-id",
+        mission_id,
+        "--mission-root",
+        str(mission_root),
+        "--runs-db",
+        str(runs_db),
+        "--snapshot",
+        "--page",
+        "runs",
+    )
+    _assert_ok(mission_control)
+    assert "RUNS AND LOGS" in mission_control.stdout
+    assert run_id in mission_control.stdout
+
+    report = _run_cli(
+        "operator-report",
+        "--runs-db",
+        str(runs_db),
+        "--mission-root",
+        str(mission_root),
+        "--mission-id",
+        mission_id,
+    )
+    _assert_ok(report)
+    assert mission_id in report.stdout
+    assert run_id in report.stdout
+    assert "`pass` issue `F001`" in report.stdout
+
+    integration_root = tmp_path / "integration"
+    landing = _run_cli(
+        "land-run",
+        "--run-id",
+        run_id,
+        "--runs-db",
+        str(runs_db),
+        "--integration-root",
+        str(integration_root),
+        "--base",
+        run_json["base_sha"],
+        "--integration-branch",
+        "ao/integration/smoke",
+        "--validate",
+        "test -f mission_result.txt",
+        "--json",
+    )
+    _assert_ok(landing)
+    landing_payload = json.loads(landing.stdout)
+    assert landing_payload["attempt"]["status"] == "landed"
+    assert landing_payload["attempt"]["validation"] == {"test -f mission_result.txt": 0}
+    assert Path(landing_payload["attempt_path"]).exists()
+    assert (integration_root / "mission_result.txt").read_text(encoding="utf-8") == "done\n"
+
+    merge_status = _run_cli("merge-status", "--runs-db", str(runs_db), "--json")
+    _assert_ok(merge_status)
+    merge_payload = json.loads(merge_status.stdout)
+    assert any(attempt["run_id"] == run_id for attempt in merge_payload["integrated"])

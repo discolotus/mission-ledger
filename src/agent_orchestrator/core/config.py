@@ -41,12 +41,14 @@ _ALLOWED_TOP_LEVEL = {
     "issue_sources",
     "merge_queue",
     "notify",
+    "operator",
     "prompt_bundle",
     "artifact_delivery",
 }
 _DELIVERY_TARGET_TYPES = {"fake", "telegram"}
 _MEDIA_TYPES = {"image", "video", "archive", "text", "json", "binary"}
 _POLICY_PROFILES = {"lean-smoke", "standard", "release-strict"}
+_OPERATOR_REPLY_BACKENDS = {"pi", "local"}
 
 @dataclass(frozen=True)
 class RoleConfig:
@@ -181,6 +183,26 @@ class RepoConfig:
 
 
 @dataclass(frozen=True)
+class OperatorConfig:
+    reply_command: str | None = None
+    reply_backend: str = "pi"
+    reply_executable: str | None = None
+    reply_provider: str | None = None
+    reply_model: str | None = None
+    reply_timeout_seconds: float | None = 180.0
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "reply_command": self.reply_command,
+            "reply_backend": self.reply_backend,
+            "reply_executable": self.reply_executable,
+            "reply_provider": self.reply_provider,
+            "reply_model": self.reply_model,
+            "reply_timeout_seconds": self.reply_timeout_seconds,
+        }
+
+
+@dataclass(frozen=True)
 class OrchestratorConfig:
     path: Path | None = None
     project_name: str | None = None
@@ -194,6 +216,7 @@ class OrchestratorConfig:
     merge_queue: MergeQueueConfig = field(default_factory=MergeQueueConfig)
     artifact_delivery: ArtifactDeliveryConfig = field(default_factory=ArtifactDeliveryConfig)
     prompt_bundle: PromptBundleConfig = field(default_factory=PromptBundleConfig)
+    operator: OperatorConfig = field(default_factory=OperatorConfig)
     security: SecurityConfig = field(default_factory=SecurityConfig)
     warnings: tuple[str, ...] = ()
 
@@ -211,6 +234,7 @@ class OrchestratorConfig:
             "merge_queue": self.merge_queue.to_json(),
             "artifact_delivery": self.artifact_delivery.to_json(),
             "prompt_bundle": self.prompt_bundle.to_json(),
+            "operator": self.operator.to_json(),
             "security": self.security.to_json(),
             "warnings": list(self.warnings),
         }
@@ -226,6 +250,9 @@ class OrchestratorConfig:
             "validation_command_count": len(self.validation.commands),
             "behavior_check_count": len(self.behavior.checks),
             "artifact_delivery_target_count": len(self.artifact_delivery.targets),
+            "operator_reply_configured": self.operator.reply_command is not None,
+            "operator_reply_backend": self.operator.reply_backend,
+            "operator_reply_command_configured": self.operator.reply_command is not None,
             "prompt_bundle": self.prompt_bundle.to_json(),
             "repair_enabled": self.repair.enabled,
             "worker_retry_attempts": self.repair.worker_retry_attempts,
@@ -557,6 +584,39 @@ def load_orchestrator_config(path: Path) -> OrchestratorConfig:
         )
     )
     prompt_bundle = _prompt_bundle_config(raw.get("prompt_bundle"), base)
+    operator_raw = _as_mapping(raw.get("operator"), "operator")
+    operator_reply_command = operator_raw.get("reply_command")
+    if operator_reply_command is not None and not isinstance(operator_reply_command, str):
+        raise ConfigError("operator.reply_command must be a string")
+    operator_reply_backend = str(operator_raw.get("reply_backend") or "pi")
+    if operator_reply_backend not in _OPERATOR_REPLY_BACKENDS:
+        raise ConfigError(f"operator.reply_backend must be one of {sorted(_OPERATOR_REPLY_BACKENDS)}")
+    operator_reply_executable = operator_raw.get("reply_executable")
+    if operator_reply_executable is not None and not isinstance(operator_reply_executable, str):
+        raise ConfigError("operator.reply_executable must be a string")
+    operator_reply_provider = operator_raw.get("reply_provider")
+    if operator_reply_provider is not None and not isinstance(operator_reply_provider, str):
+        raise ConfigError("operator.reply_provider must be a string")
+    operator_reply_model = operator_raw.get("reply_model")
+    if operator_reply_model is not None and not isinstance(operator_reply_model, str):
+        raise ConfigError("operator.reply_model must be a string")
+    timeout_raw = operator_raw.get("reply_timeout_seconds", 180.0)
+    try:
+        operator_reply_timeout = (
+            None if timeout_raw in (None, "") else float(timeout_raw)
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigError("operator.reply_timeout_seconds must be a positive number or null") from exc
+    if operator_reply_timeout is not None and operator_reply_timeout <= 0:
+        raise ConfigError("operator.reply_timeout_seconds must be positive")
+    operator = OperatorConfig(
+        reply_command=operator_reply_command or None,
+        reply_backend=operator_reply_backend,
+        reply_executable=operator_reply_executable or None,
+        reply_provider=operator_reply_provider or None,
+        reply_model=operator_reply_model or None,
+        reply_timeout_seconds=operator_reply_timeout,
+    )
 
     security_raw = _as_mapping(raw.get("security"), "security")
     forbidden_values = security_raw.get("forbidden_paths", security_raw.get("never_read", []))
@@ -579,6 +639,7 @@ def load_orchestrator_config(path: Path) -> OrchestratorConfig:
         merge_queue=merge_queue,
         artifact_delivery=delivery,
         prompt_bundle=prompt_bundle,
+        operator=operator,
         security=security,
         warnings=_command_template_warnings(roles),
     )

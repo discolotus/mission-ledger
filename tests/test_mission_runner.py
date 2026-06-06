@@ -10,7 +10,16 @@ from agent_orchestrator.core import local_runner
 from agent_orchestrator.core.config import MergeQueueConfig, OrchestratorConfig, RepairConfig, RepoConfig, RoleConfig, ValidationConfig
 from agent_orchestrator.core.mission.runner import run_mission, select_next_feature
 from agent_orchestrator.core.mission.artifacts import approve_mission_plan, write_mission_artifacts
-from agent_orchestrator.core.models import AssertionVerdict, Handoff, MissionDiscussionPacket, NormalizedIssue, RunConfig, RunResult, ValidatorRun
+from agent_orchestrator.core.models import (
+    AssertionVerdict,
+    Handoff,
+    MissionDiscussionPacket,
+    NormalizedIssue,
+    RunConfig,
+    RunResult,
+    ValidatorRun,
+    WorkerAttempt,
+)
 from agent_orchestrator.core.planning import build_deterministic_plan, build_goal_from_discussion
 
 
@@ -128,12 +137,52 @@ def test_run_mission_advances_one_approved_feature_and_writes_status(tmp_path):
     assert json.loads((mission_dir / "mission_state.json").read_text())["status"] == "passed"
     assert json.loads((mission_dir / "milestone-verdict.json").read_text())["status"] == "passed"
     assert "F001-run" in (mission_dir / "status.md").read_text()
+    master_log = json.loads((mission_dir / "master-run-log.json").read_text())
+    assert master_log["summary"]["run_count"] == 1
+    assert master_log["summary"]["worker_attempt_count"] == 1
+    assert master_log["runs"][0]["run_id"] == "F001-run"
+    assert "F001-run" in (mission_dir / "master-run-log.md").read_text()
     reviews = sorted((mission_dir / "orchestrator-reviews").glob("*.md"))
     assert [path.name for path in reviews] == ["001-post-task-F001.md", "002-milestone-M001.md"]
     milestone_review = reviews[1].read_text()
     assert "Boundary: `milestone`" in milestone_review
     assert "Milestone: `M001`" in milestone_review
     assert "Open blocking issues: 0" in milestone_review
+
+
+def test_run_mission_default_advances_until_complete(tmp_path):
+    planned = build_deterministic_plan(
+        "# CSV\n\n"
+        "## Export CSV\n"
+        "Download data.\n\n"
+        "## Import CSV\n"
+        "Upload data.\n\n"
+        "## Acceptance Criteria\n"
+        "- [ ] Export CSV works\n"
+        "- [ ] Import CSV works",
+        mission_id="m1",
+    )
+    mission_dir = write_mission_artifacts(tmp_path / "_missions", planned)
+    approve_mission_plan(tmp_path / "_missions", "m1", approved_by="tester")
+    seen: list[str] = []
+
+    def runner(config: RunConfig) -> RunResult:
+        seen.append(config.feature_task_id)
+        return _result(config, tmp_path, verdict_status="pass")
+
+    summary = run_mission(
+        mission_root=tmp_path / "_missions",
+        mission_id="m1",
+        config=_config(tmp_path),
+        dry_run=False,
+        runner=runner,
+    )
+
+    assert summary.run_ids == ("F001-run", "F002-run")
+    assert seen == ["F001", "F002"]
+    features = json.loads((mission_dir / "feature-tasks.json").read_text())["feature_tasks"]
+    assert [feature["status"] for feature in features] == ["passed", "passed"]
+    assert json.loads((mission_dir / "mission_state.json").read_text())["status"] == "passed"
 
 
 def test_run_mission_lands_passed_features_before_next_feature_workspace(tmp_path):
@@ -355,7 +404,7 @@ def test_run_mission_blocking_handoff_issue_prevents_passed_status(tmp_path):
             path=result.run_dir / "handoff.json",
             present=True,
             valid=True,
-            data={"risks": ["Timer drift may affect later pause/resume work"]},
+            data={"blockers": ["Timer drift prevents pause/resume controls from passing"]},
         )
         return RunResult(**{**result.__dict__, "handoff": handoff})
 
@@ -370,10 +419,254 @@ def test_run_mission_blocking_handoff_issue_prevents_passed_status(tmp_path):
     discovered = json.loads((mission_dir / "discovered-issues.json").read_text())["issues"]
     assert discovered[0]["source_type"] == "handoff"
     assert discovered[0]["blocking"] is True
+    assert discovered[0]["source_ref"] == "blockers"
     assert json.loads((mission_dir / "feature-tasks.json").read_text())["feature_tasks"][0]["status"] == "needs_repair"
     assert json.loads((mission_dir / "mission_state.json").read_text())["status"] == "needs_repair"
     status_md = (mission_dir / "status.md").read_text()
-    assert "Timer drift may affect later pause/resume work" in status_md
+    assert "Timer drift prevents pause/resume controls from passing" in status_md
+
+
+def test_run_mission_handoff_risks_do_not_trap_passed_feature_in_repair(tmp_path):
+    planned = build_deterministic_plan("# Export\n\n- [ ] Export CSV", mission_id="m1")
+    mission_dir = write_mission_artifacts(tmp_path / "_missions", planned)
+    approve_mission_plan(tmp_path / "_missions", "m1", approved_by="tester")
+
+    def runner(config: RunConfig) -> RunResult:
+        result = _result(config, tmp_path, status="pass", verdict_status="pass")
+        handoff = Handoff(
+            path=result.run_dir / "handoff.json",
+            present=True,
+            valid=True,
+            data={
+                "risks": ["Later persistence work still needs Postgres integration."],
+                "followups": ["Add CSV streaming for large exports later."],
+            },
+        )
+        return RunResult(**{**result.__dict__, "handoff": handoff})
+
+    run_mission(
+        mission_root=tmp_path / "_missions",
+        mission_id="m1",
+        config=_config(tmp_path),
+        dry_run=False,
+        runner=runner,
+    )
+
+    discovered = json.loads((mission_dir / "discovered-issues.json").read_text())["issues"]
+    assert [issue["source_ref"] for issue in discovered] == ["risks", "followups"]
+    assert [issue["blocking"] for issue in discovered] == [False, False]
+    assert json.loads((mission_dir / "feature-tasks.json").read_text())["feature_tasks"][0]["status"] == "passed"
+    assert json.loads((mission_dir / "mission_state.json").read_text())["status"] == "passed"
+    assert not list((mission_dir / "repair-tasks").glob("R*.md"))
+    review = json.loads((mission_dir / "orchestrator-reviews" / "001-post-task-F001.json").read_text())
+    assert review["open_blocking_issue_ids"] == []
+    assert review["risk_gate_decisions"][0]["action"] == "allow_continue"
+
+
+def test_run_mission_orchestrator_can_promote_severe_cross_step_risk_to_blocker(tmp_path):
+    planned = build_deterministic_plan(
+        "# Trading\n\n"
+        "## Paper mode guardrails\n"
+        "Keep execution paper-only.\n\n"
+        "## Strategy controls\n"
+        "Add strategy controls.\n\n"
+        "## Acceptance Criteria\n"
+        "- [ ] Paper mode guardrails hold\n"
+        "- [ ] Strategy controls work",
+        mission_id="m1",
+    )
+    mission_dir = write_mission_artifacts(tmp_path / "_missions", planned)
+    approve_mission_plan(tmp_path / "_missions", "m1", approved_by="tester")
+    seen: list[str] = []
+
+    def runner(config: RunConfig) -> RunResult:
+        seen.append(config.feature_task_id)
+        result = _result(config, tmp_path, status="pass", verdict_status="pass")
+        handoff = Handoff(
+            path=result.run_dir / "handoff.json",
+            present=True,
+            valid=True,
+            data={
+                "risks": [
+                    {
+                        "title": "Unsafe live trading guardrail",
+                        "description": (
+                            "Unsafe to continue: this affects later steps and live trading "
+                            "could be enabled before paper-only guardrails are proven."
+                        ),
+                        "severity": "critical",
+                    }
+                ],
+            },
+        )
+        return RunResult(**{**result.__dict__, "handoff": handoff})
+
+    summary = run_mission(
+        mission_root=tmp_path / "_missions",
+        mission_id="m1",
+        config=_config(tmp_path),
+        dry_run=False,
+        max_feature_runs=2,
+        runner=runner,
+    )
+
+    assert summary.run_ids == ("F001-run",)
+    assert seen == ["F001"]
+    issue = json.loads((mission_dir / "discovered-issues.json").read_text())["issues"][0]
+    assert issue["source_ref"] == "risks"
+    assert issue["blocking"] is True
+    assert issue["status"] == "blocked"
+    assert issue["history"][0]["event_type"] == "risk_promoted_to_blocker"
+    features = {
+        feature["feature_task_id"]: feature
+        for feature in json.loads((mission_dir / "feature-tasks.json").read_text())["feature_tasks"]
+    }
+    assert features["F001"]["status"] == "blocked"
+    assert features["F002"]["status"] == "planned"
+    assert json.loads((mission_dir / "milestones.json").read_text())["milestones"][0]["status"] == "blocked"
+    assert json.loads((mission_dir / "mission_state.json").read_text())["status"] == "blocked"
+    review = json.loads((mission_dir / "orchestrator-reviews" / "001-post-task-F001.json").read_text())
+    assert review["risk_gate_decisions"][0]["action"] == "promote_to_blocker"
+    assert "high/critical" in review["risk_gate_decisions"][0]["reason"]
+    review_md = (mission_dir / "orchestrator-reviews" / "001-post-task-F001.md").read_text()
+    assert "Risk gate decisions" in review_md
+    assert "promote_to_blocker" in review_md
+
+
+def test_run_mission_reconciles_stale_needs_repair_from_historical_handoff_risk(tmp_path):
+    planned = build_deterministic_plan(
+        "# CSV\n\n"
+        "## Export CSV\n"
+        "Download data.\n\n"
+        "## Import CSV\n"
+        "Upload data.\n\n"
+        "## Acceptance Criteria\n"
+        "- [ ] Export CSV works\n"
+        "- [ ] Import CSV works",
+        mission_id="m1",
+    )
+    mission_dir = write_mission_artifacts(tmp_path / "_missions", planned)
+    approve_mission_plan(tmp_path / "_missions", "m1", approved_by="tester")
+
+    f001_run_dir = tmp_path / "workspaces" / "_runs" / "F001-run"
+    f001_run_dir.mkdir(parents=True, exist_ok=True)
+    (f001_run_dir / "run.json").write_text(
+        json.dumps(
+            {
+                "run_id": "F001-run",
+                "status": "pass",
+                "mission_id": "m1",
+                "milestone_id": "M001",
+                "feature_task_id": "F001",
+                "validator_run": {
+                    "status": "pass",
+                    "summary": "historical pass",
+                    "verdicts": [
+                        {
+                            "assertion_id": "A001",
+                            "status": "pass",
+                            "required": True,
+                        }
+                    ],
+                },
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    contract = json.loads((mission_dir / "validation_contract.json").read_text())
+    for assertion in contract["assertions"]:
+        if assertion["id"] == "A001":
+            assertion["status"] = "pass"
+            assertion["applicable_feature_task_ids"] = ["F001"]
+    (mission_dir / "validation_contract.json").write_text(json.dumps(contract, indent=2, sort_keys=True) + "\n")
+
+    features = json.loads((mission_dir / "feature-tasks.json").read_text())
+    for feature in features["feature_tasks"]:
+        if feature["feature_task_id"] == "F001":
+            feature["status"] = "needs_repair"
+            feature["latest_run_refs"] = ["F001-run"]
+            feature["validation_assertion_ids"] = []
+            feature["discovered_issue_ids"] = ["DI-M1-F001-RISK"]
+        elif feature["feature_task_id"] == "F002":
+            feature["status"] = "planned"
+    (mission_dir / "feature-tasks.json").write_text(json.dumps(features, indent=2, sort_keys=True) + "\n")
+
+    milestones = json.loads((mission_dir / "milestones.json").read_text())
+    milestones["milestones"][0]["status"] = "needs_repair"
+    milestones["milestones"][0]["discovered_issue_ids"] = ["DI-M1-F001-RISK"]
+    (mission_dir / "milestones.json").write_text(json.dumps(milestones, indent=2, sort_keys=True) + "\n")
+
+    state = json.loads((mission_dir / "mission_state.json").read_text())
+    state["status"] = "needs_repair"
+    state["current_milestone_id"] = "M001"
+    state["current_feature_task_id"] = "F001"
+    (mission_dir / "mission_state.json").write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+
+    (mission_dir / "discovered-issues.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1",
+                "mission_id": "m1",
+                "issues": [
+                    {
+                        "issue_id": "DI-M1-F001-RISK",
+                        "mission_id": "m1",
+                        "milestone_id": "M001",
+                        "feature_task_id": "F001",
+                        "run_id": "F001-run",
+                        "run_role": "worker",
+                        "source_type": "handoff",
+                        "source_ref": "risks",
+                        "title": "Later import streaming needs tuning",
+                        "description": "Later import streaming needs tuning",
+                        "category": "unknown",
+                        "severity": "medium",
+                        "status": "new",
+                        "blocking": True,
+                        "assertion_ids": [],
+                        "affected_files": [],
+                        "evidence_refs": [],
+                        "history": [],
+                    }
+                ],
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    seen: list[str] = []
+
+    def runner(config: RunConfig) -> RunResult:
+        seen.append(config.feature_task_id)
+        return _result(config, tmp_path, status="pass", verdict_status="pass")
+
+    summary = run_mission(
+        mission_root=tmp_path / "_missions",
+        mission_id="m1",
+        config=_config(tmp_path),
+        dry_run=False,
+        max_feature_runs=1,
+        runner=runner,
+    )
+
+    assert summary.run_ids == ("F002-run",)
+    assert seen == ["F002"]
+    normalized_issue = json.loads((mission_dir / "discovered-issues.json").read_text())["issues"][0]
+    assert normalized_issue["source_ref"] == "risks"
+    assert normalized_issue["blocking"] is False
+    features_after = {
+        feature["feature_task_id"]: feature
+        for feature in json.loads((mission_dir / "feature-tasks.json").read_text())["feature_tasks"]
+    }
+    assert features_after["F001"]["status"] == "passed"
+    assert features_after["F002"]["status"] == "passed"
+    assert json.loads((mission_dir / "mission_state.json").read_text())["status"] == "passed"
 
 
 def test_run_mission_generates_repair_task_for_failed_assertion(tmp_path):
@@ -465,7 +758,7 @@ def test_successful_mission_repair_resolves_source_discovered_issues(tmp_path):
             path=result.run_dir / "handoff.json",
             present=True,
             valid=True,
-            data={"risks": ["Timer drift may affect later pause/resume work"]},
+            data={"blockers": ["Timer drift prevents pause/resume controls from passing"]},
         )
         return RunResult(**{**result.__dict__, "handoff": handoff})
 
@@ -526,7 +819,35 @@ def test_run_mission_persists_validator_repair_state_when_repair_disabled(tmp_pa
             repair_instructions="Create mission_result.txt with CSV export contents.",
             raw_output_path=result.run_dir / "validator" / "validator.json",
         )
-        return RunResult(**{**result.__dict__, "validator_run": validator_run})
+        return RunResult(
+            **{
+                **result.__dict__,
+                "validator_run": validator_run,
+                "worker_retry_count": 1,
+                "worker_attempts": (
+                    WorkerAttempt(
+                        attempt=1,
+                        exit_code=1,
+                        timed_out=False,
+                        retryable=True,
+                        retry_reason="handoff missing",
+                        log_path=result.run_dir / "agent-attempt-1.log",
+                        prompt_path=result.run_dir / "prompt-attempt-1.md",
+                        handoff_valid=False,
+                    ),
+                    WorkerAttempt(
+                        attempt=2,
+                        exit_code=1,
+                        timed_out=False,
+                        retryable=False,
+                        retry_reason="validator failed",
+                        log_path=result.run_dir / "agent-attempt-2.log",
+                        prompt_path=result.run_dir / "prompt-attempt-2.md",
+                        handoff_valid=True,
+                    ),
+                ),
+            }
+        )
 
     run_mission(
         mission_root=tmp_path / "_missions",
@@ -551,6 +872,30 @@ def test_run_mission_persists_validator_repair_state_when_repair_disabled(tmp_pa
     status_md = (mission_dir / "status.md").read_text()
     assert "## Blockers" in status_md
     assert "A001" in status_md
+    master_log = json.loads((mission_dir / "master-run-log.json").read_text())
+    assert master_log["summary"]["run_count"] == 1
+    assert master_log["summary"]["worker_attempt_count"] == 2
+    assert master_log["summary"]["blocker_count"] >= 1
+    assert master_log["summary"]["open_blocker_count"] >= 1
+    run_entry = master_log["runs"][0]
+    assert run_entry["run_id"] == "F001-run"
+    assert run_entry["worker_attempt_count"] == 2
+    assert run_entry["worker_retry_count"] == 1
+    assert run_entry["validator_failed_assertion_ids"] == ["A001"]
+    assert any(
+        "CSV file was not created" in reason
+        for reason in run_entry["validator_blocking_reasons"]
+    )
+    assert any(blocker["assertion_ids"] == ["A001"] for blocker in master_log["blockers"])
+    assert master_log["repairs"][0]["validator_reason"] == "CSV file was not created"
+    assert master_log["repairs"][0]["source_run_id"] == "F001-run"
+    master_md = (mission_dir / "master-run-log.md").read_text()
+    assert "Blockers Ever Hit" in master_md
+    assert "Run-Level Blockers" in master_md
+    assert "F001-run" in master_md
+    assert "A001" in master_md
+    assert "CSV file was not created" in master_md
+    assert "attempts=2" in master_md
 
 
 def test_run_mission_blocks_when_validator_requests_repair_despite_passing_verdicts(tmp_path):

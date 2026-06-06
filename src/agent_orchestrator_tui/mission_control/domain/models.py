@@ -101,8 +101,12 @@ class MissionControlSnapshot:
         return any(str(run.get("status")) in ACTIVE_WORK_STATUSES for run in self.runs)
 
     @property
+    def has_running_feature(self) -> bool:
+        return any(task.status == "running" for task in self.feature_tasks)
+
+    @property
     def display_status(self) -> str:
-        if self.status == "running" and not self.has_live_worker:
+        if self.status == "running" and not self.has_live_worker and not self.has_running_feature:
             return "paused"
         return self.status
 

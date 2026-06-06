@@ -7,7 +7,7 @@ validation contracts, isolated agent runs, evidence, and proof-gated integration
 commits. It is built for teams that want agents to move quickly without letting
 the important parts disappear into chat logs.
 
-![Mission Ledger Mission Control TUI](docs/assets/mission-control/textual-evidence/01-overview.png)
+![Mission Ledger Mission Control TUI](docs/assets/mission-control/mission-control-live-demo.gif)
 
 Mission Control shows the live state of a mission: what is approved, which task
 is running, what evidence exists, what the validator saw, and what still needs
@@ -88,14 +88,17 @@ ao approve-mission-plan \
   --approved-by "$USER"
 ```
 
-Run one feature slice and watch it in Mission Control:
+Run the approved mission and watch it in Mission Control. By default this keeps
+advancing feature slices until the mission passes or hits a repair/blocking
+condition:
 
 ```bash
 ao run-mission \
   --mission-root _missions \
-  --max-feature-runs 1 \
   --tui
 ```
+
+For an explicitly bounded slice, add `--max-feature-runs 1`.
 
 Inspect status and evidence:
 
@@ -105,6 +108,23 @@ ao mission-control --mission-id <mission-id> --mission-root _missions
 ao list-runs
 ao show-run <run-id>
 ```
+
+Mission Control chat uses an embedded Pi reply backend by default when `pi` is
+on `PATH`. Each TUI message is answered through `pi --print` with mission
+context, recent chat, recent run data, and read-only tools. If Pi is not
+available, Mission Control falls back to the built-in local status reply. To
+pin Pi settings or force another backend:
+
+```yaml
+operator:
+  reply_backend: pi   # or local
+  reply_provider: openai
+  reply_model: openai/gpt-4o
+```
+
+To replace it with a project-specific command, set `operator.reply_command` in
+the orchestrator config; the command receives each chat message on stdin and
+prints the reply on stdout.
 
 ## Tactical Runs
 
@@ -138,7 +158,8 @@ ao run-local \
 - `ao plan-mission` writes deterministic mission artifacts from a goal or
   discussion packet.
 - `ao approve-mission-plan` records explicit human approval.
-- `ao run-mission` advances approved mission work one slice at a time.
+- `ao run-mission` advances approved mission work until completion or a stop
+  condition; use `--max-feature-runs N` for bounded slices.
 - `ao mission-control` opens the terminal dashboard.
 - `ao validate-run` runs an independent validator against an existing run.
 - `ao land-run` and `ao land-batch` apply passed runs to an integration branch.
@@ -167,5 +188,8 @@ uv run pytest -q
 uv run python -m compileall -q src tests
 ```
 
-The project currently publishes the CLI as `ao` and `agent-orchestrator`; the
-public name is moving toward Mission Ledger.
+See [docs/testing.md](docs/testing.md) for pytest markers, host smoke commands,
+and opt-in live PI/Linear integration gates.
+
+The project currently publishes the CLI as `ml`, `ao`, and `agent-orchestrator`;
+`ml` is the Mission Ledger command while the older names remain compatible.

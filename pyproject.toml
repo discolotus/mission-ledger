@@ -18,6 +18,7 @@ dependencies = [
 [project.scripts]
 ao = "agent_orchestrator.cli:main"
 agent-orchestrator = "agent_orchestrator.cli:main"
+ml = "agent_orchestrator.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -39,6 +40,14 @@ select = ["E", "F", "I", "UP", "B", "C4", "SIM"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "tui: Textual Mission Control UI snapshots and interaction tests",
+    "host_cli: host CLI compatibility and subprocess-boundary smoke tests",
+    "live_pi: opt-in live PI Coding Agent tests gated by AO_TEST_LIVE_PI=1",
+    "live_linear: opt-in live Linear GraphQL tests gated by AO_TEST_LIVE_LINEAR=1",
+    "slow: slower end-to-end or external smoke coverage",
+    "dogfood: local end-to-end mission lifecycle coverage",
+]
 
 [dependency-groups]
 dev = [

@@ -7,7 +7,7 @@ import sqlite3
 from pathlib import Path
 
 from agent_orchestrator.core.models import NormalizedIssue
-from agent_orchestrator.core.run.models import Artifact, RunResult
+from agent_orchestrator.core.run.models import Artifact, RunResult, RunStarted
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS issues (
@@ -164,6 +164,46 @@ class RunStore:
                 for artifact in result.artifacts
             ],
         )
+        self.conn.commit()
+
+    def record_run_started(self, run_id: str, started: RunStarted) -> None:
+        """Persist a live worker row before final result metadata is available."""
+
+        self.upsert_issue(started.issue)
+        self.conn.execute(
+            """
+            INSERT OR REPLACE INTO runs(
+              run_id, source, external_id, agent, status, workspace, run_dir, branch,
+              base_sha, head_sha, command_json, agent_exit_code, timed_out,
+              validation_json, diff_stat, changed_files_json, notes,
+              mission_id, milestone_id, feature_task_id, run_role
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                started.issue.source,
+                started.issue.external_id,
+                started.agent,
+                "running",
+                str(started.workspace),
+                str(started.run_dir),
+                started.branch,
+                started.base_sha,
+                None,
+                json.dumps(list(started.command)),
+                -1,
+                0,
+                json.dumps({}),
+                "",
+                json.dumps([]),
+                "Worker is running; final result is pending.",
+                started.mission_id,
+                started.milestone_id,
+                started.feature_task_id,
+                started.run_role or "worker",
+            ),
+        )
+        self.conn.execute("DELETE FROM artifacts WHERE run_id = ?", (run_id,))
         self.conn.commit()
 
     def list_runs(

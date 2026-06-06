@@ -11,6 +11,7 @@ from agent_orchestrator.core.models import (
     RunConfig,
     RunResult,
 )
+from agent_orchestrator.core.run.models import RunStarted
 from agent_orchestrator.core.run_store import RunStore
 
 
@@ -115,6 +116,50 @@ def test_run_store_persists_mission_fields(tmp_path):
     ).fetchone()
     store.close()
     assert row == ("export-csv-v1", "M001", "F001", "worker")
+
+
+def test_run_store_records_live_run_start_and_replaces_with_final_result(tmp_path):
+    store = RunStore(tmp_path / "runs.db")
+    run_dir = tmp_path / "live-run"
+    workspace = tmp_path / "live-ws"
+    run_dir.mkdir()
+    workspace.mkdir()
+    started = RunStarted(
+        issue=_make_issue(),
+        agent="codex",
+        workspace=workspace,
+        run_dir=run_dir,
+        branch="runner/feat-1",
+        base_sha="abc",
+        command=("codex", "exec"),
+        mission_id="export-csv-v1",
+        milestone_id="M001",
+        feature_task_id="F001",
+        run_role="worker",
+    )
+    store.record_run_started("RUN-001", started)
+    live = store.get_run("RUN-001")
+    assert live is not None
+    assert live["status"] == "running"
+    assert live["agent_exit_code"] == -1
+    assert live["mission_id"] == "export-csv-v1"
+
+    store.record_run(
+        "RUN-001",
+        _make_result(
+            tmp_path,
+            status="pass",
+            mission_id="export-csv-v1",
+            milestone_id="M001",
+            feature_task_id="F001",
+            run_role="worker",
+        ),
+    )
+    final = store.get_run("RUN-001")
+    store.close()
+    assert final is not None
+    assert final["status"] == "pass"
+    assert final["agent_exit_code"] == 0
 
 
 def test_run_store_persists_null_mission_fields(tmp_path):

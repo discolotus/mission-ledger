@@ -117,21 +117,61 @@ def _claim_evidence_refs(claim: dict[str, Any], mission_refs: dict[str, str]) ->
     return tuple(dict.fromkeys(refs))
 
 
+def _handoff_issue_value(
+    value: Any,
+    *,
+    key: str,
+    category: str,
+    severity: str,
+) -> tuple[str, str, str, str, tuple[str, ...]]:
+    if not isinstance(value, dict):
+        description = str(value)
+        title = description.splitlines()[0][:100] or key
+        return title, description, category, severity, ()
+
+    raw_description = (
+        value.get("description")
+        or value.get("risk")
+        or value.get("blocker")
+        or value.get("followup")
+        or value.get("title")
+        or value
+    )
+    description = str(raw_description)
+    title = str(value.get("title") or description.splitlines()[0] or key)[:100]
+    item_category = str(value.get("category") or category)
+    if item_category not in {"defect", "missing_requirement", "scope_drift", "regression", "flaky_test", "merge_conflict", "security_risk", "documentation", "followup", "unknown"}:
+        item_category = category
+    item_severity = str(value.get("severity") or severity).lower()
+    if item_severity not in {"critical", "high", "medium", "low", "info"}:
+        item_severity = severity
+    evidence_refs = _claim_evidence_refs(value, {})
+    return title, description, item_category, item_severity, evidence_refs
+
+
 def from_handoff(handoff: dict[str, Any], mission_refs: dict[str, str]) -> tuple[DiscoveredIssue, ...]:
-    """Normalize worker handoff not-completed, risks, followups, and failed criteria."""
+    """Normalize worker handoff blockers, not-completed work, risks, followups, and failed criteria."""
 
     issues: list[DiscoveredIssue] = []
     refs = _refs(mission_refs)
     for key, category, severity, blocking in (
         ("not_completed", "missing_requirement", "high", True),
-        ("risks", "unknown", "medium", True),
+        ("blockers", "defect", "high", True),
+        ("risks", "unknown", "medium", False),
         ("followups", "followup", "low", False),
     ):
         values = handoff.get(key, ()) or ()
         if isinstance(values, str):
             values = (values,)
         for value in values:
-            title = str(value).splitlines()[0][:100] or key
+            title, description, item_category, item_severity, evidence_refs = _handoff_issue_value(
+                value,
+                key=key,
+                category=category,
+                severity=severity,
+            )
+            if mission_refs.get("evidence_ref"):
+                evidence_refs = tuple(dict.fromkeys((*evidence_refs, *mission_refs["evidence_ref"].split())))
             issues.append(
                 DiscoveredIssue(
                     issue_id=_issue_id("handoff", refs["mission_id"] or "mission", len(issues) + 1, refs["run_id"]),
@@ -143,35 +183,36 @@ def from_handoff(handoff: dict[str, Any], mission_refs: dict[str, str]) -> tuple
                     source_type="handoff",
                     source_ref=key,
                     title=title,
-                    description=str(value),
-                    category=category,  # type: ignore[arg-type]
-                    severity=severity,  # type: ignore[arg-type]
+                    description=description,
+                    category=item_category,  # type: ignore[arg-type]
+                    severity=item_severity,  # type: ignore[arg-type]
                     blocking=blocking,
-                    evidence_refs=tuple(mission_refs.get("evidence_ref", "").split()) if mission_refs.get("evidence_ref") else (),
+                    evidence_refs=evidence_refs,
                 )
             )
-    for claim in handoff.get("acceptance_criteria", ()) or ():
-        if not isinstance(claim, dict) or claim.get("status") not in {"fail", "failed", "unknown"}:
-            continue
-        issues.append(
-            DiscoveredIssue(
-                issue_id=_issue_id("handoff", refs["mission_id"] or "mission", len(issues) + 1, refs["run_id"]),
-                mission_id=refs["mission_id"] or "",
-                milestone_id=refs["milestone_id"],
-                feature_task_id=refs["feature_task_id"],
-                run_id=refs["run_id"],
-                run_role="worker",
-                source_type="handoff",
-                source_ref=str(claim.get("id", "acceptance_criteria")),
-                title=str(claim.get("statement") or claim.get("id") or "Acceptance criterion not satisfied"),
-                description=str(claim.get("reason") or claim),
-                category="defect",
-                severity="high",
-                blocking=True,
-                assertion_ids=(str(claim["id"]),) if claim.get("id") else (),
-                evidence_refs=_claim_evidence_refs(claim, mission_refs),
+    for claim_key in ("acceptance_criteria", "acceptance_criteria_status"):
+        for claim in handoff.get(claim_key, ()) or ():
+            if not isinstance(claim, dict) or claim.get("status") not in {"fail", "failed", "unknown"}:
+                continue
+            issues.append(
+                DiscoveredIssue(
+                    issue_id=_issue_id("handoff", refs["mission_id"] or "mission", len(issues) + 1, refs["run_id"]),
+                    mission_id=refs["mission_id"] or "",
+                    milestone_id=refs["milestone_id"],
+                    feature_task_id=refs["feature_task_id"],
+                    run_id=refs["run_id"],
+                    run_role="worker",
+                    source_type="handoff",
+                    source_ref=str(claim.get("id", claim_key)),
+                    title=str(claim.get("statement") or claim.get("id") or "Acceptance criterion not satisfied"),
+                    description=str(claim.get("reason") or claim),
+                    category="defect",
+                    severity="high",
+                    blocking=True,
+                    assertion_ids=(str(claim["id"]),) if claim.get("id") else (),
+                    evidence_refs=_claim_evidence_refs(claim, mission_refs),
+                )
             )
-        )
     return tuple(issues)
 
 

@@ -24,6 +24,9 @@ def _load_run_logs(run_dir: Path) -> dict[str, str]:
         path = run_dir / filename
         if path.exists() and path.is_file():
             logs[filename] = _tail_text(path, max_chars=2000)
+    for path in sorted(run_dir.glob("agent-attempt-*.log"))[-3:]:
+        if path.is_file():
+            logs[path.name] = _tail_text(path, max_chars=2000)
     validator_dir = run_dir / "validator"
     if validator_dir.exists():
         for path in sorted(validator_dir.glob("*.log"))[:5]:
@@ -105,10 +108,13 @@ def _load_mission_artifact_files(mission_dir: Path) -> list[dict[str, object]]:
         "feature-tasks.json",
         "validation_contract.json",
         "discovered-issues.json",
+        "repair-state.json",
+        "master-run-log.json",
         "events.json",
         CHAT_LOG_FILENAME,
         "timeline.md",
         "status.md",
+        "master-run-log.md",
     )
     files: list[dict[str, object]] = []
     for filename in candidates:
@@ -147,8 +153,11 @@ def _load_structured_records(
         "feature-tasks.json",
         "validation_contract.json",
         "discovered-issues.json",
+        "repair-state.json",
+        "master-run-log.json",
         "events.json",
         CHAT_LOG_FILENAME,
+        "master-run-log.md",
     ):
         _append_structured_path(
             records,
@@ -252,9 +261,15 @@ def _resolve_evidence_path(evidence_ref: str, run_dirs: dict[str, Path]) -> Path
         if run_dir is None:
             return None
         path = Path(raw_path)
-        return path if path.is_absolute() else run_dir / path
-    path = Path(evidence_ref)
-    return path if path.exists() else None
+        return _existing_file(path if path.is_absolute() else run_dir / path)
+    return _existing_file(Path(evidence_ref))
+
+
+def _existing_file(path: Path) -> Path | None:
+    try:
+        return path if path.exists() and path.is_file() else None
+    except OSError:
+        return None
 
 
 def _append_structured_path(
@@ -272,7 +287,12 @@ def _append_structured_path(
         resolved = path.resolve()
     except OSError:
         resolved = path
-    if resolved in seen or not path.exists() or not path.is_file():
+    try:
+        exists = path.exists()
+        is_file = path.is_file()
+    except OSError:
+        return
+    if resolved in seen or not exists or not is_file:
         return
     seen.add(resolved)
     records.append(
@@ -459,4 +479,3 @@ def _run_record_owner(run: dict[str, object]) -> tuple[str, str, tuple[str, ...]
     if milestone_id:
         return ("milestone", milestone_id, related_ids)
     return ("run", run_id, related_ids)
-

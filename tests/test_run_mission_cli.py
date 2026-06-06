@@ -164,6 +164,7 @@ def test_run_mission_cli_tui_opens_control_while_running(tmp_path, capsys):
     approve_mission_plan(tmp_path / "_missions", "m1", approved_by="tester")
 
     with (
+        patch("agent_orchestrator.core.operator_reply.shutil.which", return_value=None),
         patch("agent_orchestrator.cli.run_mission") as runner,
         patch("agent_orchestrator_tui.mission_control.run_mission_control_tui") as tui,
     ):
@@ -175,8 +176,6 @@ def test_run_mission_cli_tui_opens_control_while_running(tmp_path, capsys):
             "--config",
             str(_write_config(tmp_path)),
             "--TUI",
-            "--operator-reply-command",
-            "python reply.py",
         ])
 
     assert code == 0
@@ -187,13 +186,110 @@ def test_run_mission_cli_tui_opens_control_while_running(tmp_path, capsys):
     runner.assert_called_once()
     assert runner.call_args.kwargs["mission_id"] == "m1"
     assert runner.call_args.kwargs["dry_run"] is False
+    assert runner.call_args.kwargs["max_feature_runs"] is None
     assert callable(runner.call_args.kwargs["run_recorder"])
+    assert callable(runner.call_args.kwargs["run_start_recorder"])
     tui.assert_called_once()
     assert tui.call_args.kwargs["mission_id"] == "m1"
     assert callable(tui.call_args.kwargs["start_mission"])
     assert tui.call_args.kwargs["mission_root"] == tmp_path / "_missions"
     assert tui.call_args.kwargs["runs_db"] == tmp_path / "workspaces" / "runs.db"
     assert "operator_reply" in tui.call_args.kwargs
+    assert "Mission `m1` is" in tui.call_args.kwargs["operator_reply"]("status")
+
+
+def test_run_mission_cli_tui_paused_opens_without_running(tmp_path, capsys):
+    planned = build_deterministic_plan("# Export\n\n- [ ] Export CSV", mission_id="m1")
+    write_mission_artifacts(tmp_path / "_missions", planned)
+    approve_mission_plan(tmp_path / "_missions", "m1", approved_by="tester")
+
+    with (
+        patch("agent_orchestrator.core.operator_reply.shutil.which", return_value=None),
+        patch("agent_orchestrator.cli.run_mission") as runner,
+        patch("agent_orchestrator_tui.mission_control.run_mission_control_tui") as tui,
+    ):
+        code = main([
+            "run-mission",
+            "--mission-root",
+            str(tmp_path / "_missions"),
+            "--config",
+            str(_write_config(tmp_path)),
+            "--tui",
+            "--paused",
+        ])
+
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["mission_id"] == "m1"
+    assert payload["status"] == "paused"
+    assert payload["selected"] is None
+    assert "press `s`" in payload["message"]
+    runner.assert_not_called()
+    tui.assert_called_once()
+    assert callable(tui.call_args.kwargs["start_mission"])
+
+
+def test_run_mission_cli_tui_paused_start_callback_runs_slice(tmp_path, capsys):
+    planned = build_deterministic_plan("# Export\n\n- [ ] Export CSV", mission_id="m1")
+    write_mission_artifacts(tmp_path / "_missions", planned)
+    approve_mission_plan(tmp_path / "_missions", "m1", approved_by="tester")
+
+    def run_tui(**kwargs):
+        assert kwargs["start_mission"]() == "passed: done"
+
+    with (
+        patch("agent_orchestrator.core.operator_reply.shutil.which", return_value=None),
+        patch("agent_orchestrator.cli.run_mission") as runner,
+        patch("agent_orchestrator_tui.mission_control.run_mission_control_tui", side_effect=run_tui),
+    ):
+        runner.return_value = MissionRunSummary("m1", False, None, status="passed", message="done")
+        code = main([
+            "run-mission",
+            "--mission-root",
+            str(tmp_path / "_missions"),
+            "--config",
+            str(_write_config(tmp_path)),
+            "--tui",
+            "--paused",
+        ])
+
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "passed"
+    assert payload["message"] == "done"
+    runner.assert_called_once()
+    assert runner.call_args.kwargs["max_feature_runs"] is None
+
+
+def test_run_mission_cli_passes_explicit_feature_run_cap(tmp_path, capsys):
+    planned = build_deterministic_plan("# Export\n\n- [ ] Export CSV", mission_id="m1")
+    write_mission_artifacts(tmp_path / "_missions", planned)
+    approve_mission_plan(tmp_path / "_missions", "m1", approved_by="tester")
+
+    with patch("agent_orchestrator.cli.run_mission") as runner:
+        runner.return_value = MissionRunSummary("m1", False, None, status="running", message="done")
+        code = main([
+            "run-mission",
+            "--mission-root",
+            str(tmp_path / "_missions"),
+            "--config",
+            str(_write_config(tmp_path)),
+            "--max-feature-runs",
+            "1",
+        ])
+
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "running"
+    runner.assert_called_once()
+    assert runner.call_args.kwargs["max_feature_runs"] == 1
+
+
+def test_run_mission_cli_paused_requires_tui(capsys):
+    code = main(["run-mission", "--paused"])
+
+    assert code == 2
+    assert "--paused requires --tui" in capsys.readouterr().err
 
 
 def test_run_mission_cli_default_write_refuses_unapproved_mission(tmp_path, capsys):

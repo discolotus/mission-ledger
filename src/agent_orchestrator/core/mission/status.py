@@ -54,6 +54,16 @@ def _assertion_problem_status(
     return None
 
 
+def _feature_assertion_ids(feature: FeatureTaskRecord, assertions: tuple[ValidationAssertion, ...]) -> tuple[str, ...]:
+    ids = list(feature.validation_assertion_ids)
+    ids.extend(
+        assertion.id
+        for assertion in assertions
+        if feature.feature_task_id in assertion.applicable_feature_task_ids
+    )
+    return tuple(dict.fromkeys(ids))
+
+
 def derive_feature_status(
     feature: FeatureTaskRecord,
     assertions: tuple[ValidationAssertion, ...],
@@ -73,10 +83,11 @@ def derive_feature_status(
     if any(issue.status in REPAIRABLE_ISSUE_STATUSES or issue.status in {"new", "triaged"} for issue in blocking):
         return "needs_repair"
     assertion_map = _assertions_by_id(assertions)
-    assertion_problem = _assertion_problem_status(feature.validation_assertion_ids, assertion_map, strict_unknown)
+    assertion_ids = _feature_assertion_ids(feature, assertions)
+    assertion_problem = _assertion_problem_status(assertion_ids, assertion_map, strict_unknown)
     if assertion_problem:
         return assertion_problem
-    if feature.validation_assertion_ids and _assertions_passed_or_waived(feature.validation_assertion_ids, assertion_map, strict_unknown):
+    if assertion_ids and _assertions_passed_or_waived(assertion_ids, assertion_map, strict_unknown):
         return "passed"
     if feature.status in {"running", "validating"}:
         return feature.status

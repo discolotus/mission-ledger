@@ -44,7 +44,9 @@ from agent_orchestrator.core.operator_chat import (
     run_operator_chat,
     shell_quote_command,
 )
-from agent_orchestrator.core.operator_reply import build_operator_reply_callable
+from agent_orchestrator.core.operator_reply import (
+    build_operator_reply_from_config_or_default,
+)
 from agent_orchestrator.core.prompt_bundle import load_prompt_provenance, render_prompt_provenance
 from agent_orchestrator.core.validate_run import validate_existing_run
 from agent_orchestrator.core.run_store import RunStore
@@ -179,6 +181,9 @@ def init_orchestrator_config(*, config_path: Path, force: bool = False, defaults
         "merge_queue": {
             "enabled": True,
             "integration_root": f"{workspace_root.rstrip('/')}/_integration",
+        },
+        "operator": {
+            "reply_backend": "pi",
         },
         "security": {
             "allowed_workspace_roots": [workspace_root],
@@ -531,8 +536,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     mission_run.add_argument("--mission-root", type=Path, default=Path("_missions"))
     mission_run.add_argument("--config", type=Path, default=None, help="orchestrator config path; defaults to auto-detection from cwd")
     mission_run.add_argument("--runs-db", type=Path, default=None, help="run store for Mission Control; with --tui defaults to <workspace_root>/runs.db")
-    mission_run.add_argument("--max-feature-runs", type=int, default=1)
+    mission_run.add_argument(
+        "--max-feature-runs",
+        type=int,
+        default=None,
+        help="limit feature/repair runs for this invocation; default runs until completion or a stop condition",
+    )
     mission_run.add_argument("--tui", "--TUI", dest="tui", action="store_true", default=False, help="open Mission Control while the mission runs")
+    mission_run.add_argument(
+        "--paused",
+        action="store_true",
+        default=False,
+        help="with --tui, open Mission Control without starting a mission slice",
+    )
     mission_run.add_argument(
         "--operator-reply-command",
         default=None,
@@ -614,6 +630,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "publish-mission-trackers":
         return publish_mission_trackers_command(args, stdout=sys.stdout, stderr=sys.stderr)
     if args.command == "run-mission":
+        if args.paused and not args.tui:
+            print("run-mission error: --paused requires --tui", file=sys.stderr)
+            return 2
         return run_mission_command(args, runner=run_mission, stdout=sys.stdout, stderr=sys.stderr)
     if args.command == "list-runs":
         try:
@@ -740,9 +759,25 @@ def main(argv: list[str] | None = None) -> int:
                     "run_limit": args.run_limit,
                     "refresh_seconds": args.refresh_seconds,
                 }
-                operator_reply = build_operator_reply_callable(args.operator_reply_command)
-                if operator_reply is not None:
-                    tui_kwargs["operator_reply"] = operator_reply
+                operator_reply = build_operator_reply_from_config_or_default(
+                    command=args.operator_reply_command,
+                    operator_config=(
+                        getattr(loaded_config, "operator", None)
+                        if loaded_config is not None
+                        else None
+                    ),
+                    mission_root=args.mission_root,
+                    mission_id=mission_id,
+                    runs_db=runs_db,
+                    run_limit=args.run_limit,
+                    repo_path=(
+                        getattr(getattr(loaded_config, "repo", None), "local_path", None)
+                        if loaded_config is not None
+                        else None
+                    ),
+                    config_path=getattr(loaded_config, "path", None) if loaded_config is not None else None,
+                )
+                tui_kwargs["operator_reply"] = operator_reply
                 mission_control_tui.run_mission_control_tui(**tui_kwargs)
         except (ConfigError, MissionStateError, OSError, ValueError) as exc:
             print(f"mission-control error: {exc}", file=sys.stderr)

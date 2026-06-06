@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -107,6 +108,23 @@ class WorkerAttempt:
 
 
 @dataclass(frozen=True)
+class RunStarted:
+    """Metadata available when a worker run starts, before final results exist."""
+
+    issue: NormalizedIssue
+    agent: str
+    workspace: Path
+    run_dir: Path
+    branch: str
+    base_sha: str
+    command: tuple[str, ...]
+    mission_id: str | None = None
+    milestone_id: str | None = None
+    feature_task_id: str | None = None
+    run_role: RunRole | None = None
+
+
+@dataclass(frozen=True)
 class RunConfig:
     """Configuration for one isolated agent invocation."""
 
@@ -146,6 +164,7 @@ class RunConfig:
     prompt_provenance: dict[str, object] | None = None
     require_handoff: bool = False
     worker_retry_attempts: int = 0
+    run_started_recorder: Callable[[RunStarted], None] | None = None
 
 
 @dataclass(frozen=True)

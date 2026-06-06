@@ -382,10 +382,38 @@ def _feature_task_reference_markdown(planned: PlannedMission, task) -> str:
     if not task.dependencies:
         lines.append("- None")
     lines.extend(["", "## Validation Assertions", ""])
+    if assertions:
+        for assertion in assertions:
+            requirement = "required" if assertion.required else "optional"
+            lines.append(
+                f"- [{assertion.id}](../validation-assertions/{assertion.id}.md) "
+                f"({requirement}, {assertion.method}): {assertion.statement}"
+            )
+            if assertion.evidence:
+                lines.append(f"  Evidence expected: {', '.join(assertion.evidence)}")
+    else:
+        lines.append("- No linked validation assertions recorded.")
+    lines.extend(["", "## Implementation Guidance", ""])
     lines.extend(
-        f"- [{assertion.id}](../validation-assertions/{assertion.id}.md): {assertion.statement}"
-        for assertion in assertions
+        [
+            (
+                f"- Deliver the smallest coherent product slice that makes "
+                f"`{task.feature_task_id}` satisfy its linked validation assertions."
+            ),
+            "- Keep changes scoped to this feature task unless a dependency is required.",
+            "- Record validation commands, artifacts, risks, blockers, and follow-ups in the handoff.",
+        ]
     )
+    lines.extend(["", "## Required Evidence", ""])
+    if assertions:
+        for assertion in assertions:
+            lines.append(f"- `{assertion.id}`: {assertion.statement}")
+            if assertion.evidence:
+                lines.extend(f"  - {item}" for item in assertion.evidence)
+            else:
+                lines.append("  - Handoff evidence showing pass/fail/unknown status.")
+    else:
+        lines.append("- Handoff must explain why no linked assertion was available.")
     return "\n".join(lines).rstrip() + "\n"
 
 

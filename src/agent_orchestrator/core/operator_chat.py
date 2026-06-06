@@ -83,8 +83,8 @@ def build_operator_prompt(
             "- Use agent-orchestrator plan-mission with --discussion-file to create "
             "reviewable mission artifacts from chat intake.",
             "- Do not run workers until the user explicitly approves the mission plan.",
-            "- When approved, advance at most one feature slice at a time unless the user "
-            "asks otherwise.",
+            "- When approved, `run-mission` advances until completion or a stop condition by default; "
+            "use --max-feature-runs N only when the user asks for a bounded slice.",
             "- Keep workers in isolated orchestrator workspaces; do not mutate a dirty "
             "primary checkout.",
             "- Separate product validation, worker process health, and integration/delivery "
@@ -98,8 +98,7 @@ def build_operator_prompt(
             "--mission-id <id> --mission-root <root> --write",
             "- agent-orchestrator approve-mission-plan --mission-id <id> "
             "--mission-root <root> --approved-by <name>",
-            "- agent-orchestrator run-mission --mission-id <id> --mission-root <root> "
-            "--max-feature-runs 1",
+            "- agent-orchestrator run-mission --mission-id <id> --mission-root <root>",
             "- agent-orchestrator run-mission --mission-id <id> --mission-root <root> "
             "--tui",
             "- agent-orchestrator mission-summary --mission-id <id> --mission-root <root>",

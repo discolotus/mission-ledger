@@ -63,6 +63,52 @@ def test_worker_retry_attempts_default_zero(tmp_path: Path) -> None:
     assert cfg.repair.worker_retry_attempts == 0
 
 
+def test_operator_reply_command_parses(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "orchestrator.json"
+    cfg_path.write_text(json.dumps({
+        "project": {"name": "x"},
+        "operator": {
+            "reply_command": "python reply.py",
+            "reply_backend": "pi",
+            "reply_executable": "/usr/local/bin/pi",
+            "reply_provider": "openai",
+            "reply_model": "openai/gpt-4o",
+            "reply_timeout_seconds": 42,
+        },
+    }))
+    cfg = load_orchestrator_config(cfg_path)
+    assert cfg.operator.reply_command == "python reply.py"
+    assert cfg.operator.reply_backend == "pi"
+    assert cfg.operator.reply_executable == "/usr/local/bin/pi"
+    assert cfg.operator.reply_provider == "openai"
+    assert cfg.operator.reply_model == "openai/gpt-4o"
+    assert cfg.operator.reply_timeout_seconds == 42
+    assert cfg.effective_summary()["operator_reply_configured"] is True
+    assert cfg.effective_summary()["operator_reply_backend"] == "pi"
+
+
+def test_operator_reply_backend_defaults_to_pi(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "orchestrator.json"
+    cfg_path.write_text(json.dumps({"project": {"name": "x"}}))
+    cfg = load_orchestrator_config(cfg_path)
+    assert cfg.operator.reply_backend == "pi"
+    assert cfg.operator.reply_timeout_seconds == 180.0
+
+
+def test_operator_reply_backend_must_be_known(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "orchestrator.json"
+    cfg_path.write_text(json.dumps({"operator": {"reply_backend": "wat"}}))
+    with pytest.raises(ConfigError, match="operator.reply_backend"):
+        load_orchestrator_config(cfg_path)
+
+
+def test_operator_reply_command_must_be_string(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "orchestrator.json"
+    cfg_path.write_text(json.dumps({"operator": {"reply_command": ["python", "reply.py"]}}))
+    with pytest.raises(ConfigError, match="operator.reply_command"):
+        load_orchestrator_config(cfg_path)
+
+
 def test_worker_retry_attempts_negative_rejected(tmp_path: Path) -> None:
     cfg_path = tmp_path / "orchestrator.json"
     cfg_path.write_text(json.dumps({"repair": {"worker_retry_attempts": -1}}))

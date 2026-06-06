@@ -22,13 +22,16 @@ from agent_orchestrator.core.mission.runner import MissionRunSummary
 from agent_orchestrator.core.mission.state import MissionStateError, MissionStateStore
 from agent_orchestrator.core.models import MissionDiscussionPacket
 from agent_orchestrator.core.operator.report import render_operator_report
-from agent_orchestrator.core.operator_reply import build_operator_reply_callable
+from agent_orchestrator.core.operator_reply import (
+    build_operator_reply_from_config_or_default,
+)
 from agent_orchestrator.core.planning import (
     build_deterministic_plan,
     build_goal_from_discussion,
     render_plan_markdown,
 )
 from agent_orchestrator.core.prompt_bundle import load_prompt_provenance
+from agent_orchestrator.core.run.models import RunStarted
 from agent_orchestrator.core.run_store import RunStore
 from agent_orchestrator.issue_sources.github import GitHubError
 from agent_orchestrator.issue_sources.linear import LinearError
@@ -219,6 +222,7 @@ def run_mission_command(
         loaded = load_orchestrator_config(config_path)
         runs_db = args.runs_db or (_default_mission_runs_db(loaded) if args.tui else None)
         run_recorder = _run_store_recorder(runs_db) if runs_db is not None else None
+        run_start_recorder = _run_store_start_recorder(runs_db) if runs_db is not None else None
         mission_id = _resolve_mission_id_arg(args.mission_root, args.mission_id)
         if args.tui:
             summary = _run_mission_with_tui(
@@ -227,10 +231,18 @@ def run_mission_command(
                 config=loaded,
                 max_feature_runs=args.max_feature_runs,
                 dry_run=args.dry_run,
+                paused=args.paused,
                 runs_db=runs_db,
                 run_recorder=run_recorder,
+                run_start_recorder=run_start_recorder,
                 runner=runner,
-                operator_reply=build_operator_reply_callable(args.operator_reply_command),
+                operator_reply=_operator_reply_from_config_or_default(
+                    command=args.operator_reply_command,
+                    config=loaded,
+                    mission_root=args.mission_root,
+                    mission_id=mission_id,
+                    runs_db=runs_db,
+                ),
             )
         else:
             summary = runner(
@@ -240,6 +252,7 @@ def run_mission_command(
                 max_feature_runs=args.max_feature_runs,
                 dry_run=args.dry_run,
                 run_recorder=run_recorder,
+                run_start_recorder=run_start_recorder,
             )
     except (ConfigError, MissionArtifactError, ValueError, OSError) as exc:
         print(f"run-mission error: {exc}", file=stderr)
@@ -526,15 +539,47 @@ def _run_store_recorder(runs_db: Path) -> Callable[[Any], None]:
     return _record
 
 
+def _run_store_start_recorder(runs_db: Path) -> Callable[[RunStarted], None]:
+    def _record(started: RunStarted) -> None:
+        store = RunStore(runs_db.resolve())
+        try:
+            store.record_run_started(started.run_dir.name, started)
+        finally:
+            store.close()
+
+    return _record
+
+
+def _operator_reply_from_config_or_default(
+    *,
+    command: str | None,
+    config: Any,
+    mission_root: Path,
+    mission_id: str | None,
+    runs_db: Path | None,
+) -> Callable[[str], str]:
+    return build_operator_reply_from_config_or_default(
+        command=command,
+        operator_config=getattr(config, "operator", None),
+        mission_root=mission_root,
+        mission_id=mission_id,
+        runs_db=runs_db,
+        repo_path=getattr(getattr(config, "repo", None), "local_path", None),
+        config_path=getattr(config, "path", None),
+    )
+
+
 def _run_mission_with_tui(
     *,
     mission_root: Path,
     mission_id: str,
     config: Any,
-    max_feature_runs: int,
+    max_feature_runs: int | None,
     dry_run: bool,
+    paused: bool,
     runs_db: Path | None,
     run_recorder: Any,
+    run_start_recorder: Callable[[RunStarted], None] | None,
     runner: RunMissionCallable,
     operator_reply: Callable[[str], str] | None = None,
 ) -> Any:
@@ -542,16 +587,23 @@ def _run_mission_with_tui(
 
     result_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
     run_lock = threading.Lock()
+    summary_lock = threading.Lock()
+    latest_summary: Any = None
 
     def _invoke_runner() -> Any:
-        return runner(
+        nonlocal latest_summary
+        summary = runner(
             mission_root=mission_root,
             mission_id=mission_id,
             config=config,
             max_feature_runs=max_feature_runs,
             dry_run=dry_run,
             run_recorder=run_recorder,
+            run_start_recorder=run_start_recorder,
         )
+        with summary_lock:
+            latest_summary = summary
+        return summary
 
     def _run_initial_slice() -> Any:
         with run_lock:
@@ -576,8 +628,10 @@ def _run_mission_with_tui(
         except BaseException as exc:  # pragma: no cover - re-raised in caller thread.
             result_queue.put(("error", exc))
 
-    thread = threading.Thread(target=_worker, name=f"ao-run-mission-{mission_id}", daemon=False)
-    thread.start()
+    thread = None
+    if not paused:
+        thread = threading.Thread(target=_worker, name=f"ao-run-mission-{mission_id}", daemon=False)
+        thread.start()
     try:
         from agent_orchestrator_tui import mission_control as mission_control_tui
 
@@ -591,12 +645,26 @@ def _run_mission_with_tui(
         tui_kwargs["start_mission"] = _start_next_slice
         mission_control_tui.run_mission_control_tui(**tui_kwargs)
     finally:
-        thread.join()
+        if thread is not None:
+            thread.join()
+        if not run_lock.acquire(blocking=False):
+            run_lock.acquire()
+        run_lock.release()
 
-    status, value = result_queue.get()
-    if status == "error":
-        raise value
-    return value
+    if thread is not None:
+        status, value = result_queue.get()
+        if status == "error":
+            raise value
+    with summary_lock:
+        if latest_summary is not None:
+            return latest_summary
+    return MissionRunSummary(
+        mission_id,
+        dry_run,
+        None,
+        status="paused",
+        message="mission was not started; press `s` in Mission Control to start mission execution",
+    )
 
 
 def _latest_mtime_iso(paths: list[Path]) -> str | None:

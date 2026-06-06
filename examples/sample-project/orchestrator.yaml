@@ -84,6 +84,9 @@ merge_queue:
   integration_branch: integration/sample-project
   max_repair_attempts: 1
 
+operator:
+  reply_backend: pi
+
 notify:
   telegram_on_platform_start: true
   telegram_topic: "📣 Notify"

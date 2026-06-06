@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from agent_orchestrator.cli import main
 from agent_orchestrator.core.local_runner import run_local
 from agent_orchestrator.core.models import NormalizedIssue, RunConfig, ValidationAssertion
@@ -15,6 +17,8 @@ from agent_orchestrator.core.models import NormalizedIssue, RunConfig, Validatio
 PROJECT_ROOT = Path(__file__).parent.parent
 STANDARD_PROJECT = PROJECT_ROOT / "tests" / "fixtures" / "standard_python_project"
 SCRIPT_DIR = PROJECT_ROOT / "tests" / "fixtures" / "agent_scripts"
+
+pytestmark = [pytest.mark.host_cli, pytest.mark.dogfood]
 
 
 def _materialize_standard_repo(tmp_path: Path) -> Path:
@@ -163,6 +167,10 @@ def test_pomodoro_feature_task_run_persists_validator_prompt_with_mission_contex
     task_file = next((mission_dir / "feature-tasks").glob("F001-*.md"))
     contract = json.loads((mission_dir / "validation_contract.json").read_text())
     assertion = contract["assertions"][0]
+    feature_title = (
+        "CLI exposes a pomodoro command with configurable work minutes, break minutes, "
+        "and cycle count"
+    )
 
     result = run_local(
         RunConfig(
@@ -199,7 +207,7 @@ def test_pomodoro_feature_task_run_persists_validator_prompt_with_mission_contex
             milestone_id="M001",
             milestone_title="Timer CLI foundation",
             feature_task_id="F001",
-            feature_task_title="CLI exposes a pomodoro command with configurable work minutes, break minutes, and cycle count",
+            feature_task_title=feature_title,
         )
     )
 
@@ -208,16 +216,29 @@ def test_pomodoro_feature_task_run_persists_validator_prompt_with_mission_contex
     assert result.validator_run.status == "pass"
     assert result.validator_run.verdicts[0].assertion_id == "A001"
     validator_task = (result.run_dir / "validator" / "TASK.md").read_text()
-    assert "Mission: `terminal-pomodoro-v1` — Build a terminal-based Pomodoro timer MVP" in validator_task
+    assert (
+        "Mission: `terminal-pomodoro-v1` — Build a terminal-based Pomodoro timer MVP"
+        in validator_task
+    )
     assert "Milestone: `M001` — Timer CLI foundation" in validator_task
-    assert "Feature task: `F001` — CLI exposes a pomodoro command with configurable work minutes, break minutes, and cycle count" in validator_task
+    assert f"Feature task: `F001` — {feature_title}" in validator_task
     assert "`A001` (required, method: behavior): CLI exposes a pomodoro command" in validator_task
-    assert "expected evidence: CLI smoke transcript or behavior-check log showing the command works." in validator_task
+    assert (
+        "expected evidence: CLI smoke transcript or behavior-check log showing the "
+        "command works."
+        in validator_task
+    )
     assert "## Mission review checklist" in validator_task
-    assert "For `behavior` assertions, inspect behavior QA artifacts or run/log evidence" in validator_task
+    assert (
+        "For `behavior` assertions, inspect behavior QA artifacts or run/log evidence"
+        in validator_task
+    )
     assert "For `static` assertions, prefer automated validation output" in validator_task
     assert "For `scrutiny` assertions, inspect the relevant diff" in validator_task
-    assert "Inspect the diff, logs, behavior artifacts, and other concrete evidence" in validator_task
+    assert (
+        "Inspect the diff, logs, behavior artifacts, and other concrete evidence"
+        in validator_task
+    )
     assert "Do not pass an assertion based only on the worker handoff" in validator_task
     assert str(result.run_dir / "diff.patch") in validator_task
     assert str(result.run_dir / "agent.log") in validator_task
