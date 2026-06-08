@@ -427,6 +427,60 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     mission_control.add_argument("--page", choices=_MISSION_CONTROL_PAGES, default="overview")
 
+    mission_control_json = sub.add_parser(
+        "mission-control-json",
+        help="print the desktop Mission Control JSON contract",
+    )
+    mission_control_json.add_argument("--mission-id", default=None)
+    mission_control_json.add_argument("--mission-root", type=Path, default=Path("_missions"))
+    mission_control_json.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="orchestrator config path; defaults to auto-detection from cwd",
+    )
+    mission_control_json.add_argument("--runs-db", type=Path, default=None)
+    mission_control_json.add_argument("--run-limit", type=int, default=50)
+    mission_control_json.add_argument(
+        "--include-logs",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="include run log tails in the JSON payload",
+    )
+    mission_control_json.add_argument(
+        "--append-chat",
+        default=None,
+        help="append a local operator chat message before printing the updated snapshot",
+    )
+    mission_control_rename = sub.add_parser(
+        "mission-control-rename",
+        help="rename a mission display title for the desktop app",
+    )
+    mission_control_rename.add_argument("--mission-id", required=True)
+    mission_control_rename.add_argument("--mission-root", type=Path, default=Path("_missions"))
+    mission_control_rename.add_argument("--title", required=True)
+    mission_control_rename.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="orchestrator config path; defaults to auto-detection from cwd",
+    )
+    mission_control_rename.add_argument("--runs-db", type=Path, default=None)
+    mission_control_rename.add_argument("--run-limit", type=int, default=50)
+    mission_control_discover = sub.add_parser(
+        "mission-control-discover",
+        help="discover local Mission Control roots for the desktop app",
+    )
+    mission_control_discover.add_argument(
+        "--scan-root",
+        action="append",
+        type=Path,
+        default=[],
+        help="root folder to scan; repeat to scan multiple roots",
+    )
+    mission_control_discover.add_argument("--max-depth", type=int, default=9)
+    mission_control_discover.add_argument("--max-roots", type=int, default=200)
+
     chat = sub.add_parser("chat", help="open a pre-seeded operator chat for agent-orchestrator")
     chat.add_argument("--backend", choices=["pi", "hermes"], default="pi")
     chat.add_argument("--config", type=Path, default=None)
@@ -781,6 +835,78 @@ def main(argv: list[str] | None = None) -> int:
                 mission_control_tui.run_mission_control_tui(**tui_kwargs)
         except (ConfigError, MissionStateError, OSError, ValueError) as exc:
             print(f"mission-control error: {exc}", file=sys.stderr)
+            return 2
+        return 0
+    if args.command == "mission-control-json":
+        try:
+            from agent_orchestrator_desktop import (
+                append_mission_control_chat_json,
+                load_mission_control_json,
+            )
+
+            config_path = _resolve_optional_config_arg(args.config)
+            loaded_config = load_orchestrator_config(config_path) if config_path is not None else None
+            runs_db = args.runs_db or (
+                _default_mission_runs_db(loaded_config) if loaded_config is not None else None
+            )
+            mission_id = _resolve_mission_id_arg(args.mission_root, args.mission_id)
+            if args.append_chat is None:
+                payload = load_mission_control_json(
+                    mission_root=args.mission_root,
+                    mission_id=mission_id,
+                    runs_db=runs_db,
+                    run_limit=args.run_limit,
+                    include_logs=args.include_logs,
+                )
+            else:
+                message = args.append_chat.strip()
+                if not message:
+                    raise ValueError("--append-chat cannot be empty")
+                payload = append_mission_control_chat_json(
+                    mission_root=args.mission_root,
+                    mission_id=mission_id,
+                    message=message,
+                    runs_db=runs_db,
+                    run_limit=args.run_limit,
+                )
+            print(json.dumps(payload, indent=2))
+        except (ConfigError, MissionStateError, OSError, ValueError) as exc:
+            print(f"mission-control-json error: {exc}", file=sys.stderr)
+            return 2
+        return 0
+    if args.command == "mission-control-rename":
+        try:
+            from agent_orchestrator_desktop import rename_mission_title_json
+
+            config_path = _resolve_optional_config_arg(args.config)
+            loaded_config = load_orchestrator_config(config_path) if config_path is not None else None
+            runs_db = args.runs_db or (
+                _default_mission_runs_db(loaded_config) if loaded_config is not None else None
+            )
+            payload = rename_mission_title_json(
+                mission_root=args.mission_root,
+                mission_id=args.mission_id,
+                title=args.title,
+                runs_db=runs_db,
+                run_limit=args.run_limit,
+            )
+            print(json.dumps(payload, indent=2))
+        except (ConfigError, MissionStateError, OSError, ValueError) as exc:
+            print(f"mission-control-rename error: {exc}", file=sys.stderr)
+            return 2
+        return 0
+    if args.command == "mission-control-discover":
+        try:
+            from agent_orchestrator_desktop import discover_mission_roots
+
+            payload = discover_mission_roots(
+                args.scan_root or None,
+                max_depth=args.max_depth,
+                max_roots=args.max_roots,
+            )
+            print(json.dumps(payload, indent=2))
+        except (OSError, ValueError) as exc:
+            print(f"mission-control-discover error: {exc}", file=sys.stderr)
             return 2
         return 0
     if args.command == "list-missions":

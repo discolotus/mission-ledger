@@ -32,6 +32,7 @@ This keeps implementation from chasing stale backlog order after the mission mod
    - `active/2026-05-21-tracker-mirror-domain-model.md` — local mirror model and dry-run shape for Linear/GitHub mission representation.
    - `active/2026-05-21-tracker-mirror-domain-model-handoff.md` — worker handoff packets for the active implementation slice.
 2. Backlog:
+   - `backlog/2026-06-07-react-macos-mission-control.md` — Tauri/React macOS Mission Control mirror plan.
    - `backlog/2026-05-21-tracker-inbox-reconciliation.md` — tracker comments, drift, inbox persistence, and accepted reconciliation.
    - `backlog/2026-05-21-live-tracker-publication-and-enforcement.md` — live Linear/GitHub publication, idempotency, status enforcement, and PR traceability.
 3. Archive: Harness debt closure/dogfood, Mission Control TUI hardening/refactor, agent timeout retries / uv validation, rigorous smoke tests, conversation-first mission intake, tracker integration/proof-gated publishing, merge queue landing/conflict repair, real artifact delivery adapters, observability/mission-control CLI, milestone runner/repair orchestration, mission planner/contract compiler, mission-state ledger/discovered-issue persistence, configuration/role-policy cleanup, validation contract/handoff foundation, validator repair loop, behavior QA lane, and behavior artifacts/user delivery remain completed historical plan files. Prompt bundle/provenance and gap-closure controls are completed code/docs slices without dedicated archived plan files.
