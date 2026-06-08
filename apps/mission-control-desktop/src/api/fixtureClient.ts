@@ -6,6 +6,24 @@ import type {
   MissionDiscoveryPayload,
   MissionControlPayload,
 } from "../types";
+import { normalizeDiscovery, type RawMissionDiscoveryPayload } from "./discoveryNormalize";
+
+// Dev-only endpoint served by the Vite middleware in vite.config.ts; runs the real
+// `ml mission-control-discover` scanner so browser dev reflects local missions.
+const DEV_DISCOVERY_ENDPOINT = "/__missions/discover";
+
+async function fetchLiveDiscovery(): Promise<MissionDiscoveryPayload | null> {
+  if (!import.meta.env.DEV) return null;
+  try {
+    const response = await fetch(DEV_DISCOVERY_ENDPOINT);
+    if (!response.ok) return null;
+    const raw = (await response.json()) as RawMissionDiscoveryPayload;
+    if (!raw || !Array.isArray(raw.roots)) return null;
+    return normalizeDiscovery(raw);
+  } catch {
+    return null;
+  }
+}
 
 let fixtureState = structuredClone(fixtureSnapshot) as MissionControlPayload;
 // Stand-in behavior screenshot for the demo mission so evidence thumbnails read as captured
@@ -85,6 +103,10 @@ export const fixtureClient: MissionControlClient = {
   sourceLabel: "fixture",
 
   async discoverMissions() {
+    const live = await fetchLiveDiscovery();
+    if (live && live.roots.length) {
+      return live;
+    }
     return structuredClone(fixtureMissions);
   },
 
