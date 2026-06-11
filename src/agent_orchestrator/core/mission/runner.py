@@ -367,10 +367,25 @@ def _land_passed_feature_run(
     merge_dir = result.run_dir / "merge"
     merge_dir.mkdir(parents=True, exist_ok=True)
     patch_path = merge_dir / "product.diff.patch"
+    # Diff against the run's base sha so work the agent committed is still
+    # part of the product diff; a bare `git diff` only sees the working tree.
+    # Fall back to a bare diff when the recorded base sha is not resolvable
+    # in this workspace (e.g. synthetic run records).
+    diff_base: tuple[str, ...] = ()
+    if result.base_sha:
+        base_check = subprocess.run(
+            ("git", "cat-file", "-e", f"{result.base_sha}^{{commit}}"),
+            cwd=result.workspace,
+            capture_output=True,
+            check=False,
+        )
+        if base_check.returncode == 0:
+            diff_base = (result.base_sha,)
     patch_result = subprocess.run(
         (
             "git",
             "diff",
+            *diff_base,
             "--",
             ".",
             ":(exclude)TASK.md",
