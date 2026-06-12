@@ -69,6 +69,7 @@ def build_deterministic_plan(
                     source_refs=(source,),
                 )
             )
+    feature_tasks = _split_overloaded_tasks(feature_tasks, assertions)
     feature_tasks = (
         _assign_discussion_milestones(feature_tasks)
         if discussion
@@ -338,6 +339,51 @@ def _completion_checklist_lines(
 
 def _one_line(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
+
+
+MAX_ASSERTIONS_PER_FEATURE_TASK = 3
+
+
+def _split_overloaded_tasks(
+    tasks: list[FeatureTask],
+    assertions: tuple[ValidationAssertion, ...],
+) -> list[FeatureTask]:
+    """Split any feature task linked to too many assertions into bounded slices.
+
+    A worker is asked to deliver one coherent slice; a task carrying a whole
+    mission's assertion list invites partial delivery that a validator then
+    judges against everything at once. Each split part keeps assertion order
+    (typically dependency order) and carries its own assertion subset.
+    """
+
+    by_id = {assertion.id: assertion for assertion in assertions}
+    split: list[FeatureTask] = []
+    for task in tasks:
+        ids = task.validation_assertion_ids
+        if len(ids) <= MAX_ASSERTIONS_PER_FEATURE_TASK:
+            split.append(task)
+            continue
+        chunks = [
+            ids[i : i + MAX_ASSERTIONS_PER_FEATURE_TASK]
+            for i in range(0, len(ids), MAX_ASSERTIONS_PER_FEATURE_TASK)
+        ]
+        for part, chunk in enumerate(chunks, start=1):
+            statements = [by_id[a].statement for a in chunk if a in by_id]
+            split.append(
+                replace(
+                    task,
+                    title=f"{task.title} (part {part}/{len(chunks)})",
+                    objective=statements[0] if statements else task.objective,
+                    scope="\n".join(f"- {s}" for s in statements) or task.scope,
+                    validation_assertion_ids=chunk,
+                )
+            )
+    if len(split) == len(tasks):
+        return tasks
+    return [
+        replace(task, feature_task_id=f"F{index:03d}")
+        for index, task in enumerate(split, start=1)
+    ]
 
 
 def _feature_tasks_from_discussion(
