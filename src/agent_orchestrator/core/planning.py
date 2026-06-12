@@ -69,6 +69,7 @@ def build_deterministic_plan(
                     source_refs=(source,),
                 )
             )
+    feature_tasks = _cover_unassigned_assertions(feature_tasks, assertions)
     feature_tasks = _split_overloaded_tasks(feature_tasks, assertions)
     feature_tasks = (
         _assign_discussion_milestones(feature_tasks)
@@ -342,6 +343,39 @@ def _one_line(text: str) -> str:
 
 
 MAX_ASSERTIONS_PER_FEATURE_TASK = 3
+
+
+def _cover_unassigned_assertions(
+    tasks: list[FeatureTask],
+    assertions: tuple[ValidationAssertion, ...],
+) -> list[FeatureTask]:
+    """Guarantee every assertion is owned by at least one feature task.
+
+    Keyword matching can link a catch-all task to only a subset of the
+    contract, leaving the rest dangling: no worker is ever asked to deliver
+    them, yet the mission can complete. Dangling assertions become new
+    feature tasks appended in contract order.
+    """
+
+    assigned = {a for task in tasks for a in task.validation_assertion_ids}
+    dangling = [a for a in assertions if a.id not in assigned]
+    if not dangling or not tasks:
+        return tasks
+    template = tasks[-1]
+    out = list(tasks)
+    for assertion in dangling:
+        index = len(out) + 1
+        out.append(
+            replace(
+                template,
+                feature_task_id=f"F{index:03d}",
+                title=_one_line(assertion.statement)[:80] or f"Feature task {index}",
+                objective=assertion.statement,
+                scope=assertion.statement,
+                validation_assertion_ids=(assertion.id,),
+            )
+        )
+    return out
 
 
 def _split_overloaded_tasks(

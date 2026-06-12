@@ -166,3 +166,19 @@ def test_prose_goal_with_many_criteria_splits_into_bounded_feature_tasks():
         assert len(assertion.applicable_feature_task_ids) == 1
     # split parts carry their own scope text
     assert "criterion number 4" in planned.feature_tasks[1].scope
+
+
+def test_every_assertion_is_owned_by_a_feature_task():
+    bullets = "\n".join(
+        f"- the system handles scenario {word} correctly"
+        for word in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+    )
+    goal = f"Build an interpreter for a small language.\n\nAcceptance criteria:\n{bullets}\n"
+    planned = build_deterministic_plan(goal, mission_id="m1", source="goal.md")
+
+    assigned = {a for t in planned.feature_tasks for a in t.validation_assertion_ids}
+    assert assigned == {a.id for a in planned.assertions}
+    for assertion in planned.assertions:
+        assert assertion.applicable_feature_task_ids
+    for task in planned.feature_tasks:
+        assert len(task.validation_assertion_ids) <= 3
