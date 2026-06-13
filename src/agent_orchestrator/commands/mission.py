@@ -335,6 +335,7 @@ def load_mission_summary(mission_root: Path, mission_id: str) -> dict[str, objec
     markdown = render_status_markdown(combined, milestones, features, assertions, issues)
     return {
         "mission_id": mission_id,
+        "title": combined.get("title", combined.get("goal", mission_id)),
         "status": combined.get("status", "planned"),
         "goal": combined.get("goal", mission.get("goal", "")),
         "current_milestone_id": combined.get("current_milestone_id"),

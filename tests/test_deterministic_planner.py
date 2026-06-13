@@ -145,3 +145,40 @@ def test_feature_task_rendering_includes_scope_assertions_and_handoff():
     assert "PYTHONPATH=src python3 -m agent_orchestrator.cli run-local" in rendered
     assert "--issue-id F001" in rendered
     assert "feature-tasks/F001-api.md" in rendered
+
+
+def test_prose_goal_with_many_criteria_splits_into_bounded_feature_tasks():
+    bullets = "\n".join(f"- criterion number {i} behaves correctly" for i in range(1, 11))
+    goal = f"Build a complete interpreter for a small language.\n\nAcceptance criteria:\n{bullets}\n"
+    planned = build_deterministic_plan(goal, mission_id="m1", source="goal.md")
+
+    assert len(planned.assertions) == 10
+    # never one mega-task holding every assertion
+    assert len(planned.feature_tasks) == 4  # ceil(10 / 3)
+    for task in planned.feature_tasks:
+        assert 1 <= len(task.validation_assertion_ids) <= 3
+    # order preserved and ids re-sequenced
+    assert [t.feature_task_id for t in planned.feature_tasks] == ["F001", "F002", "F003", "F004"]
+    assert planned.feature_tasks[0].validation_assertion_ids == ("A001", "A002", "A003")
+    assert planned.feature_tasks[-1].validation_assertion_ids == ("A010",)
+    # each assertion maps back to exactly one task
+    for assertion in planned.assertions:
+        assert len(assertion.applicable_feature_task_ids) == 1
+    # split parts carry their own scope text
+    assert "criterion number 4" in planned.feature_tasks[1].scope
+
+
+def test_every_assertion_is_owned_by_a_feature_task():
+    bullets = "\n".join(
+        f"- the system handles scenario {word} correctly"
+        for word in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+    )
+    goal = f"Build an interpreter for a small language.\n\nAcceptance criteria:\n{bullets}\n"
+    planned = build_deterministic_plan(goal, mission_id="m1", source="goal.md")
+
+    assigned = {a for t in planned.feature_tasks for a in t.validation_assertion_ids}
+    assert assigned == {a.id for a in planned.assertions}
+    for assertion in planned.assertions:
+        assert assertion.applicable_feature_task_ids
+    for task in planned.feature_tasks:
+        assert len(task.validation_assertion_ids) <= 3

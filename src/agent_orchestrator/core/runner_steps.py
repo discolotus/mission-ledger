@@ -43,16 +43,23 @@ def capture_workspace_snapshot(
     run_dir: Path,
     diff_name: str = "diff.patch",
     status_name: str = "status.txt",
+    base_ref: str | None = None,
 ) -> WorkspaceSnapshot:
-    """Capture diff, status, changed-file list, and current HEAD."""
+    """Capture diff, status, changed-file list, and current HEAD.
 
+    Diff against ``base_ref`` when given so work the agent committed still
+    appears in the product diff; a bare ``git diff`` only sees the working
+    tree and records an empty patch for committed changes.
+    """
+
+    diff_base = [base_ref] if base_ref else []
     subprocess.run(["git", "add", "-N", "."], cwd=workspace, text=True, capture_output=True, check=False)
-    diff_stat = _run_capture(["git", "diff", "--stat"], cwd=workspace)
+    diff_stat = _run_capture(["git", "diff", *diff_base, "--stat"], cwd=workspace)
     changed_raw = _run_capture(["git", "status", "--short"], cwd=workspace)
     changed_files = tuple(line[3:] for line in changed_raw.splitlines() if line.strip())
     diff_path = run_dir / diff_name
     status_path = run_dir / status_name
-    diff_path.write_text(_run_capture(["git", "diff"], cwd=workspace))
+    diff_path.write_text(_run_capture(["git", "diff", *diff_base], cwd=workspace))
     status_path.write_text(changed_raw)
     head_sha = _run_capture(["git", "rev-parse", "HEAD"], cwd=workspace).strip()
     return WorkspaceSnapshot(

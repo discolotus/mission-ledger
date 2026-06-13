@@ -388,7 +388,7 @@ def run_local(config: RunConfig) -> RunResult:
         workspace=workspace,
         log_file=run_dir / "validation.log",
     )
-    snapshot = capture_workspace_snapshot(workspace=workspace, run_dir=run_dir)
+    snapshot = capture_workspace_snapshot(workspace=workspace, run_dir=run_dir, base_ref=base_sha)
 
     handoff = collect_handoff(workspace, run_dir)
     worker_status = compute_worker_status(
@@ -542,7 +542,7 @@ def run_local(config: RunConfig) -> RunResult:
                 workspace=workspace,
                 log_file=repair_dir / "validation.log",
             )
-            repair_snapshot = capture_workspace_snapshot(workspace=workspace, run_dir=repair_dir)
+            repair_snapshot = capture_workspace_snapshot(workspace=workspace, run_dir=repair_dir, base_ref=base_sha)
 
             repair_handoff = collect_handoff(workspace, repair_dir)
             repair_worker_status = compute_worker_status(

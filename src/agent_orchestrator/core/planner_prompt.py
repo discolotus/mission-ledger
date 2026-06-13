@@ -63,6 +63,14 @@ def render_planner_prompt(
             "## Guardrails",
             "",
             "- Do not edit source code or execute implementation tasks.",
+            "- Feature tasks must be atomic: one task = one observable behavior a"
+            " validator can confirm or reject on its own, completable by a single"
+            " worker in a single isolated run.",
+            "- Link at most three validation assertions to any feature task; split"
+            " a task rather than bundle behaviors. If a task title needs an 'and',"
+            " split it.",
+            "- Order feature tasks so earlier slices land foundations for later"
+            " ones; a task may assume previously landed work, never future work.",
             "- Distinguish requirements, assumptions, non-goals, and open questions.",
             "- Emit stable ids for missions, milestones, feature tasks, and assertions.",
             "- Assign validation assertions to feature tasks before any worker runs.",

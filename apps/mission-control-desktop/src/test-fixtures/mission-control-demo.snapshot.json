@@ -1,0 +1,455 @@
+{
+  "schemaVersion": 1,
+  "mission": {
+    "id": "mission-control-demo",
+    "title": "Mission Control Demo",
+    "status": "running",
+    "displayStatus": "running",
+    "goal": "Monitor the mission",
+    "nextAction": "Review validator evidence.",
+    "root": "_missions"
+  },
+  "summary": {
+    "passedMilestones": 0,
+    "totalMilestones": 1,
+    "passedTasks": 0,
+    "totalTasks": 1,
+    "blockers": 1,
+    "runs": 1,
+    "runCounts": { "pass": 1 },
+    "artifacts": 3
+  },
+  "pages": [
+    { "id": "overview", "label": "Overview" },
+    { "id": "milestones", "label": "Milestones" },
+    { "id": "tasks", "label": "Tasks" },
+    { "id": "validation", "label": "Validation" },
+    { "id": "runs", "label": "Runs" },
+    { "id": "artifacts", "label": "Artifacts" },
+    { "id": "chat", "label": "Chat" }
+  ],
+  "overview": {
+    "worker": {
+      "title": "Latest Worker run-1 F001",
+      "run": {
+        "run_id": "run-1",
+        "status": "pass",
+        "run_role": "worker",
+        "agent": "noop",
+        "issue_id": "ISSUE-1",
+        "issue_title": "Build TUI",
+        "milestone_id": "M001",
+        "feature_task_id": "F001",
+        "validator_status": "not_run",
+        "behavior_status": "available",
+        "changed_file_count": 1,
+        "evidence_path": "",
+        "run_dir": "/tmp/runs/run-1",
+        "logs": {
+          "agent.log": {
+            "preview": "worker started worker completed handoff",
+            "tail": ["worker started", "worker completed handoff"]
+          },
+          "validation.log": {
+            "preview": "validation passed",
+            "tail": ["validation passed"]
+          }
+        }
+      },
+      "toolCalls": ["$ pytest  exit=0"],
+      "logTail": [
+        { "file": "agent.log", "line": "worker started" },
+        { "file": "agent.log", "line": "worker completed handoff" },
+        { "file": "validation.log", "line": "validation passed" }
+      ],
+      "messages": ["Latest worker run: run-1", "No live worker is currently recorded."]
+    },
+    "activeFeature": {
+      "id": "F001",
+      "title": "Build TUI",
+      "task": {
+        "feature_task_id": "F001",
+        "milestone_id": "M001",
+        "title": "Build TUI",
+        "scope": "Show logs and artifacts",
+        "status": "running",
+        "validation_assertion_ids": ["A001"],
+        "latest_run_refs": ["run-1"],
+        "repair_task_ids": [],
+        "dependencies": [],
+        "assertions": [
+          {
+            "id": "A001",
+            "statement": "Operator can inspect worker logs",
+            "source": "plan",
+            "method": "scrutiny",
+            "status": "pass",
+            "required": true,
+            "evidence": ["run-1:agent.log", "run-1:behavior/home.png"],
+            "applicable_feature_task_ids": ["F001"]
+          }
+        ],
+        "discoveredIssues": [
+          {
+            "issue_id": "DI-001",
+            "title": "Behavior screenshot missing",
+            "description": "Need screenshot evidence before passing.",
+            "severity": "high",
+            "status": "new",
+            "blocking": true,
+            "milestone_id": "M001",
+            "feature_task_id": "F001",
+            "run_id": "run-1",
+            "evidence_refs": ["run-1:behavior/home.png"]
+          }
+        ]
+      },
+      "assertions": [
+        {
+          "id": "A001",
+          "statement": "Operator can inspect worker logs",
+          "source": "plan",
+          "method": "scrutiny",
+          "status": "pass",
+          "required": true,
+          "evidence": ["run-1:agent.log", "run-1:behavior/home.png"],
+          "applicable_feature_task_ids": ["F001"]
+        }
+      ],
+      "nextAction": "Review validator evidence."
+    },
+    "features": [
+      {
+        "id": "F001",
+        "milestoneId": "M001",
+        "title": "Build TUI",
+        "status": "running",
+        "isActive": true
+      }
+    ],
+    "progress": [
+      {
+        "id": "run-1",
+        "kind": "run",
+        "status": "pass",
+        "label": "F001",
+        "title": "Build TUI"
+      },
+      {
+        "id": "DI-001",
+        "kind": "blocker",
+        "status": "new",
+        "severity": "high",
+        "label": "F001",
+        "title": "Behavior screenshot missing"
+      }
+    ]
+  },
+  "milestones": [
+    {
+      "milestone_id": "M001",
+      "title": "Operator surface",
+      "objective": "Expose mission state",
+      "status": "running",
+      "feature_task_ids": ["F001"],
+      "validation_assertion_ids": ["A001"],
+      "run_refs": ["run-1"]
+    }
+  ],
+  "tasks": [
+    {
+      "feature_task_id": "F001",
+      "milestone_id": "M001",
+      "title": "Build TUI",
+      "scope": "Show logs and artifacts",
+      "status": "running",
+      "validation_assertion_ids": ["A001"],
+      "latest_run_refs": ["run-1"],
+      "repair_task_ids": [],
+      "dependencies": [],
+      "assertions": [
+        {
+          "id": "A001",
+          "statement": "Operator can inspect worker logs",
+          "source": "plan",
+          "method": "scrutiny",
+          "status": "pass",
+          "required": true,
+          "evidence": ["run-1:agent.log", "run-1:behavior/home.png"],
+          "applicable_feature_task_ids": ["F001"]
+        }
+      ],
+      "discoveredIssues": [
+        {
+          "issue_id": "DI-001",
+          "title": "Behavior screenshot missing",
+          "description": "Need screenshot evidence before passing.",
+          "severity": "high",
+          "status": "new",
+          "blocking": true,
+          "milestone_id": "M001",
+          "feature_task_id": "F001",
+          "run_id": "run-1",
+          "evidence_refs": ["run-1:behavior/home.png"]
+        }
+      ]
+    }
+  ],
+  "validation": [
+    {
+      "id": "A001",
+      "statement": "Operator can inspect worker logs",
+      "source": "plan",
+      "method": "scrutiny",
+      "status": "pass",
+      "required": true,
+      "evidence": ["run-1:agent.log", "run-1:behavior/home.png"],
+      "applicable_feature_task_ids": ["F001"]
+    }
+  ],
+  "runs": [
+    {
+      "run_id": "run-1",
+      "status": "pass",
+      "run_role": "worker",
+      "agent": "noop",
+      "issue_id": "ISSUE-1",
+      "issue_title": "Build TUI",
+      "milestone_id": "M001",
+      "feature_task_id": "F001",
+      "validator_status": "not_run",
+      "behavior_status": "available",
+      "changed_file_count": 1,
+      "evidence_path": "",
+      "run_dir": "/tmp/runs/run-1",
+      "logs": {
+        "agent.log": {
+          "preview": "worker started worker completed handoff",
+          "tail": ["worker started", "worker completed handoff"]
+        },
+        "validation.log": {
+          "preview": "validation passed",
+          "tail": ["validation passed"]
+        }
+      }
+    }
+  ],
+  "artifacts": {
+    "behavior": [
+      {
+        "run_id": "run-1",
+        "kind": "screenshot",
+        "label": "home page",
+        "capture_status": "captured",
+        "canonical_path": "/tmp/runs/run-1/behavior/home.png"
+      }
+    ],
+    "files": [
+      {
+        "scope": "run-1",
+        "type": "json",
+        "label": "handoff",
+        "path": "/tmp/runs/run-1/handoff.json"
+      }
+    ],
+    "records": []
+  },
+  "chat": {
+    "messages": [
+      {
+        "timestamp": "2026-05-17T08:00:00Z",
+        "role": "operator",
+        "kind": "guidance",
+        "content": "Please split task F001 into smaller validation checkpoints."
+      },
+      {
+        "timestamp": "2026-05-17T08:01:00Z",
+        "role": "orchestrator",
+        "kind": "message",
+        "content": "Acknowledged. I will adjust the task details before the next run."
+      }
+    ],
+    "context": {
+      "activeTaskId": "F001",
+      "activeRunId": "run-1",
+      "nextAction": "Review validator evidence.",
+      "blockers": [
+        {
+          "issue_id": "DI-001",
+          "title": "Behavior screenshot missing",
+          "description": "Need screenshot evidence before passing.",
+          "severity": "high",
+          "status": "new",
+          "blocking": true,
+          "milestone_id": "M001",
+          "feature_task_id": "F001",
+          "run_id": "run-1",
+          "evidence_refs": ["run-1:behavior/home.png"]
+        }
+      ]
+    }
+  },
+  "structuredRecords": [
+    {
+      "id": "run:run-1:TASK.md",
+      "title": "run-1/TASK.md",
+      "kind": "markdown",
+      "ownerType": "task",
+      "ownerId": "F001",
+      "ownerLabel": "TASK F001",
+      "group": "TASK F001",
+      "relatedIds": ["run-1", "M001", "F001", "ISSUE-1"],
+      "path": "/tmp/runs/run-1/TASK.md",
+      "fields": [
+        { "key": "run", "value": "run-1" },
+        { "key": "task", "value": "F001" }
+      ],
+      "content": "# Agent task\n\nBuild the mission control TUI."
+    },
+    {
+      "id": "run:run-1:handoff.json",
+      "title": "run-1/handoff.json",
+      "kind": "json",
+      "ownerType": "run",
+      "ownerId": "run-1",
+      "ownerLabel": "RUN run-1",
+      "group": "RUN run-1",
+      "relatedIds": ["run-1", "A001"],
+      "path": "/tmp/runs/run-1/handoff.json",
+      "fields": [
+        { "key": "commands", "value": "1" },
+        { "key": "status", "value": "pass" }
+      ],
+      "content": "{\n  \"completed\": [\"Built the TUI\"],\n  \"commands_run\": [{\"command\": \"pytest\", \"exit_code\": 0}]\n}"
+    },
+    {
+      "id": "contract:A001:run-1:behavior/home.png",
+      "title": "run-1/behavior/home.png",
+      "kind": "image",
+      "ownerType": "contract",
+      "ownerId": "A001",
+      "ownerLabel": "CONTRACT A001",
+      "group": "CONTRACT A001",
+      "relatedIds": ["run-1", "A001", "F001"],
+      "path": "/tmp/runs/run-1/behavior/home.png",
+      "fields": [
+        { "key": "label", "value": "home page" },
+        { "key": "capture", "value": "captured" }
+      ],
+      "content": "PNG preview\n████\n████"
+    }
+  ],
+  "recordsByPage": {
+    "tasks": [
+      {
+        "id": "run:run-1:TASK.md",
+        "title": "run-1/TASK.md",
+        "kind": "markdown",
+        "ownerType": "task",
+        "ownerId": "F001",
+        "ownerLabel": "TASK F001",
+        "group": "TASK F001",
+        "relatedIds": ["run-1", "M001", "F001", "ISSUE-1"],
+        "path": "/tmp/runs/run-1/TASK.md",
+        "fields": [
+          { "key": "run", "value": "run-1" },
+          { "key": "task", "value": "F001" }
+        ],
+        "content": "# Agent task\n\nBuild the mission control TUI."
+      }
+    ],
+    "validation": [
+      {
+        "id": "contract:A001:run-1:behavior/home.png",
+        "title": "run-1/behavior/home.png",
+        "kind": "image",
+        "ownerType": "contract",
+        "ownerId": "A001",
+        "ownerLabel": "CONTRACT A001",
+        "group": "CONTRACT A001",
+        "relatedIds": ["run-1", "A001", "F001"],
+        "path": "/tmp/runs/run-1/behavior/home.png",
+        "fields": [
+          { "key": "label", "value": "home page" },
+          { "key": "capture", "value": "captured" }
+        ],
+        "content": "PNG preview\n████\n████"
+      }
+    ],
+    "runs": [
+      {
+        "id": "run:run-1:handoff.json",
+        "title": "run-1/handoff.json",
+        "kind": "json",
+        "ownerType": "run",
+        "ownerId": "run-1",
+        "ownerLabel": "RUN run-1",
+        "group": "RUN run-1",
+        "relatedIds": ["run-1", "A001"],
+        "path": "/tmp/runs/run-1/handoff.json",
+        "fields": [
+          { "key": "commands", "value": "1" },
+          { "key": "status", "value": "pass" }
+        ],
+        "content": "{\n  \"completed\": [\"Built the TUI\"],\n  \"commands_run\": [{\"command\": \"pytest\", \"exit_code\": 0}]\n}"
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "run:run-1:TASK.md",
+        "title": "run-1/TASK.md",
+        "kind": "markdown",
+        "ownerType": "task",
+        "ownerId": "F001",
+        "ownerLabel": "TASK F001",
+        "group": "TASK F001",
+        "relatedIds": ["run-1", "M001", "F001", "ISSUE-1"],
+        "path": "/tmp/runs/run-1/TASK.md",
+        "fields": [
+          { "key": "run", "value": "run-1" },
+          { "key": "task", "value": "F001" }
+        ],
+        "content": "# Agent task\n\nBuild the mission control TUI."
+      },
+      {
+        "id": "contract:A001:run-1:behavior/home.png",
+        "title": "run-1/behavior/home.png",
+        "kind": "image",
+        "ownerType": "contract",
+        "ownerId": "A001",
+        "ownerLabel": "CONTRACT A001",
+        "group": "CONTRACT A001",
+        "relatedIds": ["run-1", "A001", "F001"],
+        "path": "/tmp/runs/run-1/behavior/home.png",
+        "fields": [
+          { "key": "label", "value": "home page" },
+          { "key": "capture", "value": "captured" }
+        ],
+        "content": "PNG preview\n████\n████"
+      },
+      {
+        "id": "run:run-1:handoff.json",
+        "title": "run-1/handoff.json",
+        "kind": "json",
+        "ownerType": "run",
+        "ownerId": "run-1",
+        "ownerLabel": "RUN run-1",
+        "group": "RUN run-1",
+        "relatedIds": ["run-1", "A001"],
+        "path": "/tmp/runs/run-1/handoff.json",
+        "fields": [
+          { "key": "commands", "value": "1" },
+          { "key": "status", "value": "pass" }
+        ],
+        "content": "{\n  \"completed\": [\"Built the TUI\"],\n  \"commands_run\": [{\"command\": \"pytest\", \"exit_code\": 0}]\n}"
+      }
+    ]
+  },
+  "capabilities": {
+    "canStartMission": false,
+    "canChatReply": false,
+    "canAppendChat": true,
+    "canRevealFile": false,
+    "canOpenWorkspace": false
+  }
+}

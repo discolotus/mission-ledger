@@ -22,7 +22,7 @@ ml = "agent_orchestrator.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["agent_orchestrator*", "agent_orchestrator_tui*"]
+include = ["agent_orchestrator*", "agent_orchestrator_tui*", "agent_orchestrator_desktop*"]
 
 [tool.setuptools.package-data]
 agent_orchestrator = [
